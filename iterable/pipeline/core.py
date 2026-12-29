@@ -286,13 +286,15 @@ class Pipeline:
             f"exceptions: {stats['exceptions']}, nulls: {stats['nulls']})"
         )
 
-    def _close_atomic_destination(self) -> None:
+    def _close_atomic_destination(self, *, ignore_errors: bool = False) -> None:
         """Close the destination so Windows can replace or delete the temp file."""
         if not self.atomic or self.destination is None:
             return
         try:
             self.destination.close()
         except Exception as e:
+            if self._temp_file is not None and not ignore_errors:
+                raise
             logger.debug("Error closing destination before atomic rename: %s", e)
 
     def _run_records(self, state: dict[str, Any], stats: dict[str, Any], time_start: float, debug: bool) -> None:
@@ -330,17 +332,17 @@ class Pipeline:
 
         try:
             self._run_records(state, stats, time_start, debug)
-        except Exception:
+            time_end = time.time()
             self._close_atomic_destination()
+        except Exception:
+            self._close_atomic_destination(ignore_errors=True)
             self._cleanup_temp_file()
             raise
 
-        time_end = time.time()
         stats["time_end"] = time_end
         stats["duration"] = time_end - time_start
 
         self._log_completion(stats, perf_debug)
-        self._close_atomic_destination()
         self._finalize_atomic()
 
         if self.final_func is not None:

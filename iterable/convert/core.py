@@ -754,17 +754,21 @@ def convert(
 
         _report_progress(progress, metrics, it_in, use_totals)
         # Windows cannot replace a file that still has an open handle.
-        _close_quietly(it_out, "Error closing output file", metrics.errors)
+        if atomic:
+            it_out.close()
+        else:
+            _close_quietly(it_out, "Error closing output file", metrics.errors)
         it_out = None
         _finalize_atomic_write(tofile, temp_file, metrics)
+        temp_file = None
 
     except Exception as e:
         metrics.errors.append(e)
-        _cleanup_temp_file(temp_file)
         raise
     finally:
         _close_quietly(it_in, "Error closing input file", metrics.errors)
         _close_quietly(it_out, "Error closing output file", metrics.errors)
+        _cleanup_temp_file(temp_file)
 
     return ConversionResult(
         rows_in=metrics.rows_read,
