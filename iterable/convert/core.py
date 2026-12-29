@@ -17,6 +17,7 @@ try:
 except ImportError:
     TQDM_AVAILABLE = False
 
+from ..base import BaseFileIterable
 from ..exceptions import WriteError
 from ..helpers.detect import is_flat, open_iterable
 from ..helpers.jsonvalues import encode_default
@@ -63,7 +64,7 @@ def _prepare_atomic_target(tofile: str, atomic: bool) -> tuple[str, TemporaryDir
     if not atomic:
         return tofile, None
     staging = TemporaryDirectory(prefix=".iterabledata-", dir=os.path.dirname(tofile) or ".")
-    return os.path.join(staging.name, os.path.basename(tofile) + ".tmp"), staging
+    return os.path.join(staging.name, os.path.basename(tofile)), staging
 
 
 def _close_quietly(it: Any, err_msg: str, errors: list[Exception]) -> None:
@@ -76,6 +77,16 @@ def _close_quietly(it: Any, err_msg: str, errors: list[Exception]) -> None:
         logging.warning(f"{err_msg}: {e}")
         if e not in errors:
             errors.append(e)
+
+
+def _close_output(it: Any, atomic: bool, errors: list[Exception]) -> None:
+    """Require successful finalization before publishing an atomic output."""
+    if not atomic:
+        _close_quietly(it, "Error closing output file", errors)
+    elif isinstance(it, BaseFileIterable):
+        it._close_for_atomic_write()
+    else:
+        it.close()
 
 
 @dataclass
@@ -184,21 +195,11 @@ def _scan_schema_keys(it_in: Any, scan_limit: int | None, is_flatten: bool, sile
     return keys
 
 
-def _build_output_args(
-    tofile: str, actual_tofile: str, is_flat_output: bool, keys: list[str], toiterableargs: IterableArgs
-) -> dict[str, Any]:
-    """Merge auto-detected schema keys and explicit format into output args."""
+def _build_output_args(is_flat_output: bool, keys: list[str], toiterableargs: IterableArgs) -> dict[str, Any]:
+    """Merge auto-detected schema keys with the supplied output args."""
     if is_flat_output:
-        args: dict[str, Any] = {"keys": keys}
-        args.update(toiterableargs)
-    else:
-        args = dict(toiterableargs)
-    # When atomic, actual_tofile has a .tmp extension; carry the real format.
-    if actual_tofile != tofile and "format" not in args:
-        out_ext = (tofile.lower().rsplit(".", 1)[-1] if "." in tofile else None) or ""
-        if out_ext:
-            args = {**args, "format": out_ext}
-    return args
+        return {"keys": keys, **toiterableargs}
+    return dict(toiterableargs)
 
 
 def _estimate_total(metrics: _ConvertMetrics, it_in: Any, use_totals: bool) -> int | None:
@@ -701,7 +702,7 @@ def convert(
             silent,
         )
 
-        args = _build_output_args(tofile, actual_tofile, is_flat_output, keys, toiterableargs)
+        args = _build_output_args(is_flat_output, keys, toiterableargs)
         it_out = open_iterable(actual_tofile, mode="w", codecargs=dict(tocodecargs or {}), iterableargs=args)
 
         logging.debug("Converting data")
@@ -750,10 +751,7 @@ def convert(
 
         _report_progress(progress, metrics, it_in, use_totals)
         # Windows cannot replace a file that still has an open handle.
-        if atomic:
-            it_out.close()
-        else:
-            _close_quietly(it_out, "Error closing output file", metrics.errors)
+        _close_output(it_out, atomic, metrics.errors)
         it_out = None
         _finalize_atomic_write(tofile, actual_tofile if staging is not None else None, metrics)
 

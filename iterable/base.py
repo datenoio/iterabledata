@@ -231,6 +231,7 @@ class BaseFileIterable(BaseIterable):
     datamode = "text"
     # ``newline`` for text wrappers over codec streams; ``None`` is universal-newline mode.
     text_newline: str | None = None
+    _strict_codec_close = False
 
     def __init__(
         self,
@@ -706,6 +707,34 @@ class BaseFileIterable(BaseIterable):
             self._read_ahead_buffer.clear()
             self._read_ahead_buffer = None
 
+    def _close_codec_source(self) -> Exception | None:
+        """Finalize the text wrapper and codec, retaining the first failure."""
+        failure = None
+        if self.fobj is not None:
+            try:
+                self.fobj.close()
+            except Exception as error:
+                if not self._strict_codec_close and not isinstance(error, (OSError, ValueError, AttributeError)):
+                    raise
+                failure = error
+            finally:
+                self.fobj = None
+        if self.codec is not None:
+            try:
+                self.codec.close()
+            except Exception as error:
+                if failure is None:
+                    failure = error
+        return failure
+
+    def _close_for_atomic_write(self) -> None:
+        """Close an output and surface any codec failure before publication."""
+        self._strict_codec_close = True
+        try:
+            self.close()
+        finally:
+            self._strict_codec_close = False
+
     def close(self) -> None:
         """Close file as file data source.
 
@@ -714,29 +743,16 @@ class BaseFileIterable(BaseIterable):
         - For codec-based sources: closes the wrapper (to flush buffers) then the codec
         - For stream-based sources: no cleanup (streams are managed externally)
         """
+        failure = None
         if self.stype == ITERABLE_TYPE_FILE:
             if self.fobj is not None:
                 self.fobj.close()
                 self.fobj = None
         elif self.stype == ITERABLE_TYPE_CODEC:
-            # Close wrapper first to flush any buffered text, which is critical for codecs.
-            # Use try/finally to ensure fobj is set to None even if close() fails
-            if self.fobj is not None:
-                try:
-                    self.fobj.close()
-                except (OSError, ValueError, AttributeError):
-                    # Expected exceptions when already closed or invalid
-                    pass
-                finally:
-                    self.fobj = None
-            # Always close the codec to ensure proper cleanup (e.g., compression finalization)
-            if self.codec is not None:
-                try:
-                    self.codec.close()
-                except Exception:
-                    # Suppress exceptions during cleanup to ensure we don't mask original errors
-                    pass
+            failure = self._close_codec_source()
         self._closed = True
+        if self._strict_codec_close and failure is not None:
+            raise failure
 
     def __iter__(self) -> typing.Iterator[Row]:
         """Iterator with optional read-ahead caching and validation hooks.

@@ -18,7 +18,7 @@ def test_atomic_output_close_failure_preserves_destination(tmp_path, monkeypatch
     close = JSONLinesIterable.close
 
     def fail_finalization(iterable):
-        is_temporary_output = iterable.fobj is not None and Path(iterable.fobj.name).suffix == ".tmp"
+        is_temporary_output = iterable.fobj is not None and Path(iterable.fobj.name) not in {source, output}
         close(iterable)
         if is_temporary_output:
             raise OSError("output flush failed")

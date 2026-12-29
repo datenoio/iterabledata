@@ -175,7 +175,7 @@ class TestPrepareAtomicTarget:
         target = str(tmp_path / "out.csv")
         actual, staging = _prepare_atomic_target(target, atomic=True)
         with staging:
-            assert pathlib.Path(actual) == pathlib.Path(staging.name) / "out.csv.tmp"
+            assert pathlib.Path(actual) == pathlib.Path(staging.name) / "out.csv"
             assert pathlib.Path(staging.name).parent == tmp_path
 
     def test_atomic_targets_do_not_share_staging(self, tmp_path):
@@ -209,19 +209,15 @@ class TestScanSchemaKeys:
 
 class TestBuildOutputArgs:
     def test_flat_output_gets_keys(self):
-        args = _build_output_args("out.csv", "out.csv", True, ["a", "b"], {})
+        args = _build_output_args(True, ["a", "b"], {})
         assert args["keys"] == ["a", "b"]
 
     def test_user_args_merged(self):
-        args = _build_output_args("out.csv", "out.csv", True, ["a"], {"delimiter": ";"})
+        args = _build_output_args(True, ["a"], {"delimiter": ";"})
         assert args["delimiter"] == ";"
 
-    def test_atomic_temp_target_carries_format(self):
-        args = _build_output_args("out.parquet", "out.parquet.tmp", False, [], {})
-        assert args["format"] == "parquet"
-
     def test_explicit_format_not_overridden(self):
-        args = _build_output_args("out.parquet", "out.parquet.tmp", False, [], {"format": "jsonl"})
+        args = _build_output_args(False, [], {"format": "jsonl"})
         assert args["format"] == "jsonl"
 
 
