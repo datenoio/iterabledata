@@ -173,16 +173,18 @@ class TestPrepareAtomicTarget:
 
     def test_atomic_returns_temp_path(self, tmp_path):
         target = str(tmp_path / "out.csv")
-        actual, temp = _prepare_atomic_target(target, atomic=True)
-        assert actual == temp == target + ".tmp"
+        actual, staging = _prepare_atomic_target(target, atomic=True)
+        with staging:
+            assert pathlib.Path(actual) == pathlib.Path(staging.name) / "out.csv.tmp"
+            assert pathlib.Path(staging.name).parent == tmp_path
 
-    def test_atomic_removes_stale_temp_file(self, tmp_path):
+    def test_atomic_targets_do_not_share_staging(self, tmp_path):
         target = str(tmp_path / "out.csv")
-        stale = target + ".tmp"
-        with open(stale, "w") as f:
-            f.write("stale")
-        _prepare_atomic_target(target, atomic=True)
-        assert not os.path.exists(stale)
+        first, first_staging = _prepare_atomic_target(target, atomic=True)
+        with first_staging:
+            second, second_staging = _prepare_atomic_target(target, atomic=True)
+            with second_staging:
+                assert first != second
 
 
 class TestScanSchemaKeys:

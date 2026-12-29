@@ -7,6 +7,7 @@ from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 try:
@@ -57,17 +58,12 @@ def _atomic_write(target_file: str, temp_file: str) -> None:
         ) from e
 
 
-def _prepare_atomic_target(tofile: str, atomic: bool) -> tuple[str, str | None]:
-    """Return the actual write target and temp file path (when atomic)."""
+def _prepare_atomic_target(tofile: str, atomic: bool) -> tuple[str, TemporaryDirectory | None]:
+    """Return the write target and its private staging directory when atomic."""
     if not atomic:
         return tofile, None
-    temp_file = os.path.join(os.path.dirname(tofile) or ".", os.path.basename(tofile) + ".tmp")
-    if os.path.exists(temp_file):
-        try:
-            os.remove(temp_file)
-        except Exception as e:
-            logging.warning(f"Failed to remove existing temporary file '{temp_file}': {e}")
-    return temp_file, temp_file
+    staging = TemporaryDirectory(prefix=".iterabledata-", dir=os.path.dirname(tofile) or ".")
+    return os.path.join(staging.name, os.path.basename(tofile) + ".tmp"), staging
 
 
 def _close_quietly(it: Any, err_msg: str, errors: list[Exception]) -> None:
@@ -548,14 +544,14 @@ def _finalize_atomic_write(tofile: str, temp_file: str | None, metrics: _Convert
         raise
 
 
-def _cleanup_temp_file(temp_file: str | None) -> None:
-    """Remove a leftover atomic temp file, tolerating failures."""
-    if temp_file is None or not os.path.exists(temp_file):
+def _cleanup_atomic_target(staging: TemporaryDirectory | None) -> None:
+    """Remove the private staging directory, tolerating cleanup failures."""
+    if staging is None:
         return
     try:
-        os.remove(temp_file)
+        staging.cleanup()
     except Exception as cleanup_error:
-        logging.warning(f"Failed to clean up temporary file '{temp_file}': {cleanup_error}")
+        logging.warning(f"Failed to clean up staging directory '{staging.name}': {cleanup_error}")
 
 
 def convert(
@@ -675,7 +671,7 @@ def convert(
     metrics = _ConvertMetrics(start_time=time.time())
     should_show_progress = show_progress and not silent and TQDM_AVAILABLE
 
-    actual_tofile, temp_file = _prepare_atomic_target(tofile, atomic)
+    actual_tofile, staging = _prepare_atomic_target(tofile, atomic)
 
     it_in = None
     it_out = None
@@ -759,8 +755,7 @@ def convert(
         else:
             _close_quietly(it_out, "Error closing output file", metrics.errors)
         it_out = None
-        _finalize_atomic_write(tofile, temp_file, metrics)
-        temp_file = None
+        _finalize_atomic_write(tofile, actual_tofile if staging is not None else None, metrics)
 
     except Exception as e:
         metrics.errors.append(e)
@@ -768,7 +763,7 @@ def convert(
     finally:
         _close_quietly(it_in, "Error closing input file", metrics.errors)
         _close_quietly(it_out, "Error closing output file", metrics.errors)
-        _cleanup_temp_file(temp_file)
+        _cleanup_atomic_target(staging)
 
     return ConversionResult(
         rows_in=metrics.rows_read,

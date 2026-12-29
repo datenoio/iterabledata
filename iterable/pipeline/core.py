@@ -2,6 +2,7 @@ import logging
 import os
 import time
 from collections.abc import Callable
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from ..base import BaseFileIterable, BaseIterable
@@ -108,6 +109,7 @@ class Pipeline:
         self.atomic = atomic
         self._original_destination_filename: str | None = None
         self._temp_file: str | None = None
+        self._staging: TemporaryDirectory | None = None
         self._batch: list[Row] = []
         self._can_bulk_write: bool = False
 
@@ -137,26 +139,20 @@ class Pipeline:
         if not self.atomic:
             return
         filename = self._destination_atomic_filename()
-        if filename is None:
+        dest = self.destination
+        if filename is None or not isinstance(dest, BaseFileIterable):
             return
+        from ..convert.core import _prepare_atomic_target
+
+        self._temp_file, self._staging = _prepare_atomic_target(filename, atomic=True)
         self._original_destination_filename = filename
-        self._temp_file = os.path.join(
-            os.path.dirname(filename) or ".",
-            os.path.basename(filename) + ".tmp",
-        )
-        if os.path.exists(self._temp_file):
+        if getattr(dest, "fobj", None) is not None:
             try:
-                os.remove(self._temp_file)
-            except Exception as e:
-                logger.warning(f"Failed to remove existing temporary file '{self._temp_file}': {e}")
-        self.destination.filename = self._temp_file
-        # Reopen with the new filename if the destination is already open.
-        if getattr(self.destination, "fobj", None) is not None:
-            try:
-                self.destination.close()
+                dest.close()
             except Exception:
                 pass
-            self.destination.open()
+        dest.filename = self._temp_file
+        dest.open()
 
     def _reset_iterables(self) -> None:
         """Reset source and destination, tolerating sources that cannot."""
@@ -252,14 +248,16 @@ class Pipeline:
             if debug:
                 raise
 
-    def _cleanup_temp_file(self) -> None:
-        """Remove the atomic temp file if it exists, tolerating failures."""
-        if self._temp_file is None or not os.path.exists(self._temp_file):
+    def _cleanup_atomic_destination(self) -> None:
+        """Restore the destination path and dispose of its staging directory."""
+        if self._staging is None:
             return
-        try:
-            os.remove(self._temp_file)
-        except Exception as cleanup_error:
-            logger.warning(f"Failed to clean up temporary file '{self._temp_file}': {cleanup_error}")
+        from ..convert.core import _cleanup_atomic_target
+
+        if isinstance(self.destination, BaseFileIterable):
+            self.destination.filename = self._original_destination_filename
+        _cleanup_atomic_target(self._staging)
+        self._staging = self._temp_file = self._original_destination_filename = None
 
     def _finalize_atomic(self) -> None:
         """Atomically move the temp file to the real destination on success."""
@@ -272,7 +270,6 @@ class Pipeline:
                 _atomic_write(self._original_destination_filename, self._temp_file)
         except Exception as e:
             logger.error(f"Failed to atomically rename temporary file: {e}")
-            self._cleanup_temp_file()
             raise
 
     def _log_completion(self, stats: dict[str, Any], perf_debug: bool) -> None:
@@ -318,9 +315,6 @@ class Pipeline:
 
         perf_debug = debug or is_debug_enabled()
         self._log_start(perf_debug)
-        self._setup_atomic_destination()
-        if self.reset_iterables:
-            self._reset_iterables()
 
         self._batch = []
         self._can_bulk_write = bool(
@@ -331,19 +325,23 @@ class Pipeline:
         )
 
         try:
+            self._setup_atomic_destination()
+            if self.reset_iterables:
+                self._reset_iterables()
             self._run_records(state, stats, time_start, debug)
             time_end = time.time()
             self._close_atomic_destination()
+            self._finalize_atomic()
         except Exception:
             self._close_atomic_destination(ignore_errors=True)
-            self._cleanup_temp_file()
             raise
+        finally:
+            self._cleanup_atomic_destination()
 
         stats["time_end"] = time_end
         stats["duration"] = time_end - time_start
 
         self._log_completion(stats, perf_debug)
-        self._finalize_atomic()
 
         if self.final_func is not None:
             self.final_func(stats, state)
