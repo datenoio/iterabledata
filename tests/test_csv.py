@@ -157,6 +157,25 @@ def test_delimiter_autodetection_keeps_the_header_of_a_non_seekable_stream():
     assert list(rows[0]) == ["id;name"]
 
 
+@pytest.mark.parametrize("encoding", [None, "utf-8"])
+def test_non_seekable_csv_without_tell(encoding):
+    import io
+
+    from iterable import ReadError, open_iterable
+
+    class OneWay(io.BytesIO):
+        def seekable(self):
+            return False
+
+    # TextIOWrapper rejects both tell() and seek() on a non-seekable buffer.
+    args = {"format": "csv", "autodetect": True, "encoding": encoding}
+    with io.TextIOWrapper(OneWay(b"id,name\n1,a\n2,b\n"), encoding="utf-8") as stream:
+        with open_iterable(stream, iterableargs=args) as source:
+            assert list(source) == [{"id": "1", "name": "a"}, {"id": "2", "name": "b"}]
+            with pytest.raises(ReadError, match="not seekable"):
+                source.reset()
+
+
 GERMAN_ROWS = "Straße;PLZ;Ort\nMüllerstraße 1;10115;Berlin\nKönigsallee 2;40212;Düsseldorf\n"
 
 

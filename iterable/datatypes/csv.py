@@ -368,7 +368,11 @@ class CSVIterable(BaseFileIterable):
         )
         self.quotechar = quotechar or DEFAULT_QUOTECHAR
         logging.debug(f"Detected delimiter {self.delimiter}")
-        self.reset()
+        if mode == "r" and stream is not None and not _is_rewindable(stream):
+            # A fresh pipe can be read directly, but even tell() may fail.
+            self._init_csv_io()
+        else:
+            self.reset()
 
     @staticmethod
     def _skip_rows_option(options: dict[str, Any]) -> int:
@@ -412,7 +416,7 @@ class CSVIterable(BaseFileIterable):
             encoding = options.get("encoding")
         if encoding is not None:
             return str(encoding)
-        if mode == "r" and stream is not None:
+        if mode == "r" and stream is not None and _is_rewindable(stream):
             return str(detect_encoding_raw(stream=stream)["encoding"])
         if mode == "r" and filename is not None:
             return str(detect_encoding_raw(filename=filename)["encoding"])
@@ -504,6 +508,9 @@ class CSVIterable(BaseFileIterable):
 
     def reset(self) -> None:
         super().reset()
+        self._init_csv_io()
+
+    def _init_csv_io(self) -> None:
         if self.fobj is None and self.codec is not None:
             fobj = self._codec_text_io()
         else:
