@@ -24,7 +24,7 @@ from iterable.helpers.detect import open_iterable
 def smile_module():
     """Provide a SMILE iterable backed by a stub codec when the real one is absent.
 
-    The real ``smile-json`` package is not installable from PyPI, so these
+    No PyPI package provides the real ``smile`` module, so these
     tests substitute a minimal JSON-backed stand-in that mimics its
     ``loads``/``dumps`` API (raising on undecodable input) and reload the
     datatype module against it.
@@ -177,3 +177,17 @@ class TestOpenIterableTypedErrors:
 
     def test_read_error_is_iterabledataerror(self):
         assert issubclass(ReadError, IterableDataError)
+
+
+def test_unrelated_smile_package_is_not_used(monkeypatch):
+    """``pip install smile`` gives a module without ``loads``/``dumps``."""
+    import iterable.datatypes.smile as smile_datatype
+
+    monkeypatch.setitem(sys.modules, "smile", types.ModuleType("smile"))
+    try:
+        importlib.reload(smile_datatype)
+        with pytest.raises(ImportError, match="No PyPI package provides it"):
+            smile_datatype.SMILEIterable(filename="x.smile")
+    finally:
+        monkeypatch.undo()
+        importlib.reload(smile_datatype)

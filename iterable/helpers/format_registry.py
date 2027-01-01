@@ -1230,6 +1230,8 @@ _RAW_FORMAT_DESCRIPTORS: tuple[FormatDescriptor, ...] = (
         id="smile",
         module="iterable.datatypes.smile",
         cls="SMILEIterable",
+        maturity="experimental",
+        limitations=("Requires a 'smile' module with loads() and dumps(); no PyPI package provides it",),
         totals=False,
         tables=False,
         read_memory="whole_input",
@@ -1405,10 +1407,11 @@ _RAW_FORMAT_DESCRIPTORS: tuple[FormatDescriptor, ...] = (
         module="iterable.datatypes.flexbuffers",
         cls="FlexBuffersIterable",
         aliases=("flexbuffers",),
+        extra="fbs",
         totals=False,
         tables=False,
         read_memory="whole_input",
-        write_memory="bounded",
+        write_memory="whole_output",
         native_bulk_read=False,
         native_bulk_write=False,
     ),
@@ -2473,10 +2476,40 @@ def _build_magic_signatures() -> tuple[MagicMatch, ...]:
 MAGIC_SIGNATURES: tuple[MagicMatch, ...] = _build_magic_signatures()
 
 
+_ZIP_LOCAL_HEADER = b"PK\x03\x04"
+_ZIP_LOCAL_HEADER_SIZE = 30
+# Office Open XML documents that are not workbooks: main directory -> format id.
+_OOXML_DIRECTORIES: dict[bytes, str] = {b"word/": "docx", b"ppt/": "pptx"}
+
+
+def _match_ooxml_document(peek: bytes) -> str | None:
+    """Return ``"docx"`` or ``"pptx"`` when a ZIP member in ``peek`` is in that format's directory.
+
+    Every Office Open XML file can start with ``[Content_Types].xml``, so that name does not tell a
+    workbook from a Word document.
+    """
+    position = peek.find(_ZIP_LOCAL_HEADER)
+    while position != -1:
+        name_start = position + _ZIP_LOCAL_HEADER_SIZE
+        name_length = int.from_bytes(peek[position + 26 : position + 28], "little")
+        name = peek[name_start : name_start + name_length]
+        for directory, format_id in _OOXML_DIRECTORIES.items():
+            if name.startswith(directory):
+                return format_id
+        position = peek.find(_ZIP_LOCAL_HEADER, position + len(_ZIP_LOCAL_HEADER))
+    return None
+
+
 def match_magic_prefix(peek: bytes) -> tuple[str, float, str] | None:
     """Match leading bytes against registered magic signatures."""
     if not peek:
         return None
+    # "docx", "pptx" and the generic "zip" below are not registered format ids; detect.py
+    # cross-checks the result against the format registry and ignores unmatched ids.
+    if peek.startswith(_ZIP_LOCAL_HEADER):
+        ooxml = _match_ooxml_document(peek)
+        if ooxml is not None:
+            return (ooxml, 0.95, "magic_number")
     # All registered prefixes are at least 3 bytes; a peek shorter than a
     # prefix cannot match it, so no explicit length guard is needed.
     for sig in MAGIC_SIGNATURES:
@@ -2485,11 +2518,7 @@ def match_magic_prefix(peek: bytes) -> tuple[str, float, str] | None:
         if sig.contains is not None and sig.contains not in peek[:200]:
             continue
         return (sig.format_id, sig.confidence, "magic_number")
-    # Generic ZIP fallback (after specific ZIP-based checks). Neither "docx"
-    # nor "zip" is a registered format id; detect.py cross-checks the result
-    # against the format registry and ignores unmatched ids.
-    if peek.startswith(b"PK\x03\x04"):
-        if b"word/" in peek[:100]:
-            return ("docx", 0.95, "magic_number")
+    # Generic ZIP fallback (after specific ZIP-based checks).
+    if peek.startswith(_ZIP_LOCAL_HEADER):
         return ("zip", 0.90, "magic_number")
     return None

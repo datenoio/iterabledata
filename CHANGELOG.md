@@ -56,6 +56,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   emptied before it was read. `bulk_convert()` refuses outputs that would overwrite each other or
   another source, before anything is written.
 - **SQL dumps** escape quotes and backslashes correctly and give all rows of a table the same columns.
+- **ZIP archives with several files no longer lose data silently.** The codec read the first file and
+  ignored the others. It still reads the first one, but a `UserWarning` now names the rest, and
+  `codecargs={"member": "stops.txt"}` picks a file. Directories and macOS metadata are skipped; an
+  archive that started with a directory was read as empty. Writing to `.zip` raises
+  `WriteNotSupportedError` instead of `IndexError` and leaves no empty archive behind, and
+  `mode="rb"` works.
+- **`codecargs` apply to streams** opened with a `codec`; they were ignored.
+- **`.osm.pbf` is not opened as a Mapbox Vector Tile.** OpenStreetMap extracts have no reader, so
+  they raise `FormatNotSupportedError`. `.pbf` alone is still a vector tile.
+- **Word and PowerPoint files are not opened as XLSX.** `.docx` and `.pptx` raise
+  `FormatNotSupportedError` instead of an openpyxl error.
+- **FlexBuffers works**, with `pip install 'iterabledata[fbs]'`. It needed a `flexbuffers` package that
+  does not exist on PyPI; the module is part of `flatbuffers`. Records are written as one vector, and
+  invalid files raise `FormatParseError` instead of reading as empty.
+- **SMILE is marked as experimental**, and its `ImportError` no longer names a package that does not
+  exist. The unrelated `smile` package from PyPI is not mistaken for the module that it needs.
 - **Flat output detection** looks at the last extension only, so `report.csv.jsonl` is not
   treated as CSV, and it respects `toiterableargs={"format": ...}`.
 - **N-Triples, N-Quads and InfluxDB Line Protocol: escapes are decoded correctly.** Values that

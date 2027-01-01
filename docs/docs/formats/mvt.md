@@ -14,6 +14,8 @@ Mapbox Vector Tiles (MVT) are compact binary tiles that encode layered vector fe
 - `.mvt` — Mapbox Vector Tile
 - `.pbf` — Protocol Buffer tile alias (same decoder)
 
+OpenStreetMap extracts (`.osm.pbf`) are a different format and are not supported: they raise `FormatNotSupportedError`.
+
 ## Implementation Details
 
 ### Reading

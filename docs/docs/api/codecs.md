@@ -38,7 +38,7 @@ x86-64, so reads use zlib unless `backend="isal"` is set. Output is always a sta
 | Gzip | `.gz` | (stdlib) | Default profile level 6 |
 | Bzip2 | `.bz2` | (stdlib) | |
 | LZMA | `.xz`, `.lzma` | (stdlib) | |
-| ZIP | `.zip` | (stdlib) | Reads the first member by default |
+| ZIP | `.zip` | (stdlib) | Read-only. Reads [one file of the archive](#zip-archives-with-several-files) |
 | LZ4 | `.lz4` | `[compression]` | |
 | Brotli | `.br` | `[compression]` | |
 | Zstandard | `.zst`, `.zstd` | `[compression]` | DuckDB engine supports zstd |
@@ -47,6 +47,21 @@ x86-64, so reads use zlib unless `backend="isal"` is set. Output is always a sta
 | 7-Zip | `.7z` | `[compression]` (`py7zr`) | Opens the first archive member |
 
 The DuckDB engine only supports **gzip** and **zstd** codecs. Use `engine="internal"` (the default) for other codecs and for [cloud storage](/api/cloud-storage).
+
+### ZIP archives with several files
+
+The ZIP codec reads one file: the first one in the archive, without counting directories and macOS
+metadata (`__MACOSX/`, `.DS_Store`). If the archive holds other files, a `UserWarning` names them.
+Use `member` to pick a file by its path in the archive or by its name:
+
+```python
+with open_iterable("gtfs.zip", format="csv", codecargs={"member": "stops.txt"}) as source:
+    for row in source:
+        print(row)
+```
+
+`ReadError` is raised when no file, or more than one, has that name. Zipped Shapefiles and
+[TAR](/formats/tar) archives are read by their own formats, without this codec.
 
 ### Listing codecs
 

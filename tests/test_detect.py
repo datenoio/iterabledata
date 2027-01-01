@@ -1,6 +1,9 @@
+import zipfile
+
 import pytest
 
 from iterable.codecs import BZIP2Codec, GZIPCodec, LZMACodec
+from iterable.exceptions import FormatNotSupportedError
 
 # Optional codecs - may not be available
 try:
@@ -921,3 +924,50 @@ class TestContentBasedDetection:
         format_id, confidence, method = result
         assert format_id == "csv"
         assert method == "heuristic"
+
+
+class TestLookalikeFormats:
+    """Files without a reader must not open with the reader of a similar format."""
+
+    @pytest.mark.parametrize("name", ["berlin.osm.pbf", "Berlin.OSM.PBF", "berlin.osm.pbf.gz"])
+    def test_osm_pbf_is_not_a_vector_tile(self, tmp_path, name):
+        from iterable.helpers.detect import detect_file_type, open_iterable
+
+        path = tmp_path / name
+        path.write_bytes(b"\x00\x00\x00\x0d\x0a\x09OSMHeader\x18\x00")
+        assert detect_file_type(str(path))["success"] is False
+        with pytest.raises(FormatNotSupportedError, match="'osm.pbf' is not supported: OpenStreetMap PBF"):
+            open_iterable(str(path))
+
+    def test_plain_pbf_is_still_a_vector_tile(self):
+        from iterable.helpers.detect import unsupported_compound_format
+
+        assert unsupported_compound_format("12/34/56.pbf") is None
+        assert unsupported_compound_format("notosm.pbf") is None
+        assert unsupported_compound_format("berlin.osm.pbf") is not None
+
+    @pytest.mark.parametrize(
+        ("name", "main_part"), [("report.docx", "word/document.xml"), ("slides.pptx", "ppt/presentation.xml")]
+    )
+    def test_office_documents_are_not_workbooks(self, tmp_path, name, main_part):
+        from iterable.helpers.detect import detect_file_type_from_content, open_iterable
+
+        path = tmp_path / name
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+            for member in ("[Content_Types].xml", "_rels/.rels", main_part):
+                archive.writestr(member, "<xml/>")
+        extension = name.rsplit(".", 1)[1]
+        with open(path, "rb") as f:
+            assert detect_file_type_from_content(f) == (extension, 0.95, "magic_number")
+        with pytest.raises(FormatNotSupportedError, match=f"'{extension}' is not supported"):
+            open_iterable(str(path))
+
+    def test_workbook_without_extension_is_still_detected(self, tmp_path):
+        from iterable.helpers.detect import detect_file_type_from_content
+
+        path = tmp_path / "workbook"
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+            for member in ("[Content_Types].xml", "_rels/.rels", "xl/workbook.xml"):
+                archive.writestr(member, "<xml/>")
+        with open(path, "rb") as f:
+            assert detect_file_type_from_content(f)[0] == "xlsx"

@@ -23,6 +23,7 @@ from .detect import (
     _get_codec_registry,
     _get_format_registry,
     detect_file_type,
+    unsupported_compound_format,
 )
 
 # Cloud storage URI schemes supported
@@ -120,6 +121,7 @@ def _open_stream_iterable(
     engine: str = "internal",
     iterableargs: IterableArgs | None = None,
     debug: bool = False,
+    codecargs: CodecArgs | None = None,
 ) -> BaseIterable:
     """Open an iterable backed by an in-memory/file-like stream."""
     if iterableargs is None:
@@ -140,7 +142,7 @@ def _open_stream_iterable(
 
     try:
         if codec_id is not None:
-            codec = _codec_class(codec_id)(fileobj=stream, mode=mode)
+            codec = _codec_class(codec_id)(fileobj=stream, mode=mode, options=dict(codecargs or {}))
             return _instantiate_datatype(datatype, codec=codec, mode=normalized_mode, options=options)
         return _instantiate_datatype(datatype, stream=stream, mode=normalized_mode, options=options)
     except (IterableDataError, OSError, ValueError, TypeError):
@@ -418,6 +420,10 @@ def _detect_source_format(
     if not result["success"]:
         from ..exceptions import FormatNotSupportedError
 
+        unsupported = unsupported_compound_format(filename)
+        if unsupported is not None:
+            suffix, reason = unsupported
+            raise FormatNotSupportedError(format_id=suffix, reason=f"{reason}: {filename}")
         ext = os.path.splitext(filename)[1].lstrip(".").lower() or "unknown"
         raise FormatNotSupportedError(
             format_id=ext,
@@ -744,7 +750,9 @@ def open_iterable(
     filename, stream, iterableargs = _normalize_open_inputs(filename, stream, iterableargs, options, format)
 
     if stream is not None:
-        return _open_stream_iterable(stream, mode=mode, engine=engine, iterableargs=iterableargs, debug=debug)
+        return _open_stream_iterable(
+            stream, mode=mode, engine=engine, iterableargs=iterableargs, debug=debug, codecargs=codecargs
+        )
 
     if debug or is_debug_enabled():
         file_io_logger.debug(f"Opening file: {filename} (mode: {mode}, engine: {engine})")

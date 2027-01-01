@@ -14,16 +14,16 @@ FlexBuffers is a schemaless binary serialization format developed by Google as p
 ### Reading
 
 The FlexBuffers implementation:
-- Imports `flexbuffers` when installed (there is no PyPI extra; see Limitations)
+- Uses the `flexbuffers` module of Google's `flatbuffers` package
 - Reads binary FlexBuffers data
-- Supports single documents or arrays
+- A vector at the root gives one record per element; any other value is a single record
 - Converts FlexBuffers data to Python objects
 
 ### Writing
 
 Writing support:
 - Encodes Python objects to FlexBuffers format
-- Writes binary FlexBuffers data
+- Writes all records as one vector when the file is closed
 - Supports nested structures
 
 ### Key Features
@@ -49,16 +49,23 @@ with open_iterable('output.flexbuf', mode='w') as dest:
     dest.write({'name': 'John', 'age': 30})
 ```
 
+## Installation
+
+```bash
+pip install 'iterabledata[fbs]'
+```
+
 ## Parameters
 
 No specific parameters required.
 
 ## Limitations
 
-1. **Not on PyPI**: There is no `iterabledata` extra for FlexBuffers. The reader imports `flexbuffers`, which is not a pip-installable package today.
+1. **Value types**: `None`, `bool`, `int` (up to 64-bit signed), `float`, `str`, `bytes`, lists and maps with string keys. Other values, such as dates and `Decimal`, raise `WriteError` when the file is closed.
 2. **Binary format**: Not human-readable
-3. **Memory usage**: Entire file may be loaded into memory
-4. **Less common**: Not as widely used as other formats
+3. **Memory usage**: The whole file is loaded on open, and written records are kept in memory until close
+4. **Key order**: FlexBuffers stores map keys sorted, so the original key order is not kept
+5. **Less common**: Not as widely used as other formats
 
 ## Compression Support
 
