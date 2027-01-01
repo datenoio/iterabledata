@@ -101,7 +101,7 @@ print(f"All XML files: {all_files}")
 | Parameter | Type | Default | Required | Description |
 |-----------|------|---------|----------|-------------|
 | `tagname` | str | None | **Yes** | XML tag name to extract records from. All elements matching this tag will be converted to records. |
-| `prefix_strip` | bool | `True` | No | Strip XML namespace prefixes from element and attribute names. Set to `False` to preserve namespace prefixes. |
+| `prefix_strip` | bool | `True` | No | Strip XML namespace prefixes from element and attribute names. Set to `False` to preserve them: `dc:title` instead of `title`. See [XML](xml.md#namespace-prefixes). |
 
 ## ZIPXML Structure
 

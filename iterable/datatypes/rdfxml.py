@@ -164,15 +164,11 @@ class RDFXMLIterable(BaseFileIterable):
                         row = parse_rdf_description(elem, self.prefix_strip)
                     else:
                         # Parse as regular XML
-                        if self.prefix_strip:
-                            row = etree_to_dict(elem, self.prefix_strip)
-                        else:
-                            row = etree_to_dict(elem)
-                        # Extract the Description content
-                        if self.tagname in row:
-                            row = row[self.tagname]
-                        elif "Description" in row:
-                            row = row["Description"]
+                        row = etree_to_dict(elem, self.prefix_strip)
+                        # Extract the Description content. The only key is the name of the element,
+                        # with its prefix if prefix_strip is False.
+                        if shorttag in (self.tagname, "Description"):
+                            row = next(iter(row.values()))
             except StopIteration:
                 raise StopIteration from None
 

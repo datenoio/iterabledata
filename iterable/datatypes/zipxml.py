@@ -98,10 +98,8 @@ class ZIPXMLSource(ZIPSourceWrapper):
             elem = next(self.reader)
             shorttag = elem.tag.rsplit("}", 1)[-1]
             if shorttag == self.tagname:
-                if self.prefix_strip:
-                    row = etree_to_dict(elem, self.prefix_strip)
-                else:
-                    row = etree_to_dict(elem)
+                row = etree_to_dict(elem, self.prefix_strip)
         self.filepos += 1
         self.globalpos += 1
-        return row[self.tagname]
+        # The only key is the name of the record element, with its prefix if prefix_strip is False.
+        return next(iter(row.values()))

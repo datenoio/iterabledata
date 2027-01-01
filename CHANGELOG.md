@@ -34,6 +34,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - After an unknown entity the parser left out every `&amp;`, `&lt;` and `&gt;` in the rest of the file,
     also in other records. They are read now.
   - In an attribute, the parser still leaves out an unknown entity: `k="a&nbsp;b"` is read as `ab`.
+- **`prefix_strip=False` keeps the namespace prefixes in XML, ZIP XML and RDF/XML**
+  (`parse_as_triples=False`), as documented. It had no effect.
+  - Elements and attributes at every level have the names that the document has: `dc:title`, `@xml:lang`.
+    The XML writer can write these names. Elements with the same name in two namespaces are no longer
+    joined into a list.
+  - The default, `prefix_strip=True`, gives the same records as before. Code that sets `False` gets other
+    names now.
 - Reading an `.xml` file without `tagname` says that the parameter is required and how to pass it. The
   message was `'XMLIterable' object has no attribute 'tagname'`, and `on_error="skip"` gave no records.
 
