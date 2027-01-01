@@ -71,17 +71,10 @@ class ParquetIterable(BaseFileIterable):
         """Reset iterable"""
         super().reset()
         self.pos = 0
-        self.reader = None
+        self.reader: Any = None
         if self.mode == "r":
-            try:
-                self.reader = pyarrow.parquet.ParquetFile(self.fobj)
-            except (pyarrow.ArrowInvalid, OSError, ValueError) as e:
-                raise FormatParseError(
-                    format_id="parquet",
-                    message=str(e),
-                    filename=getattr(self, "filename", None),
-                ) from e
-            self._batch_iterator = self.reader.iter_batches(batch_size=self.batch_size)
+            self._open_reader()
+            self._batch_iterator = self._scan(self.batch_size)
             self._pending_rows = deque()
         #           self.tbl = self.reader.to_table()
         self.writer = None
@@ -106,6 +99,29 @@ class ParquetIterable(BaseFileIterable):
     #                struct_repr=pyorc.StructRepr.DICT,
     #                compression=self.compression, compression_strategy=1
     #            )
+
+    def _open_reader(self) -> None:
+        """Open the source for reading."""
+        try:
+            self.reader = pyarrow.parquet.ParquetFile(self.fobj)
+        except (pyarrow.ArrowInvalid, OSError, ValueError) as e:
+            raise FormatParseError(
+                format_id="parquet",
+                message=str(e),
+                filename=getattr(self, "filename", None),
+            ) from e
+
+    def _scan(self, batch_size: int, columns: list[str] | None = None) -> typing.Iterator[pyarrow.RecordBatch]:
+        """Iterate over the Arrow batches of the source from its start."""
+        return iter(self.reader.iter_batches(batch_size=batch_size, columns=columns))
+
+    def _pushdown_dataset(self) -> Any:
+        """The source as a ``pyarrow.dataset.Dataset``, which filters while it scans."""
+        if not self.filename:
+            raise NotImplementedError("Parquet predicate pushdown requires a file path source")
+        import pyarrow.dataset as ds
+
+        return ds.dataset(self.filename, format="parquet")
 
     @staticmethod
     def id() -> str:
@@ -206,13 +222,13 @@ class ParquetIterable(BaseFileIterable):
 
     def _fill_pending_rows(self) -> bool:
         """Load one Arrow batch into the shared row cursor."""
-        if self._pending_rows:
-            return True
-        try:
-            self._pending_rows.extend(next(self._batch_iterator).to_pylist())
-        except StopIteration:
-            return False
-        return bool(self._pending_rows)
+        # A batch can be empty (an empty file of a dataset): only the end of the iterator is the end.
+        while not self._pending_rows:
+            try:
+                self._pending_rows.extend(next(self._batch_iterator).to_pylist())
+            except StopIteration:
+                return False
+        return True
 
     def read(self, skip_empty: bool = True) -> dict:
         """Read single record"""
@@ -258,12 +274,7 @@ class ParquetIterable(BaseFileIterable):
             window = BatchSelection(slice=(start, stop, step))
 
         if selection.predicate is not None:
-            if not self.filename:
-                raise NotImplementedError("Parquet predicate pushdown requires a file path source")
-            import pyarrow.dataset as ds
-
-            dataset = ds.dataset(self.filename, format="parquet")
-            scanner = dataset.scanner(
+            scanner = self._pushdown_dataset().scanner(
                 columns=list(selection.columns) if selection.columns is not None else None,
                 filter=to_pyarrow_expression(selection.predicate),
                 batch_size=target,
@@ -284,10 +295,7 @@ class ParquetIterable(BaseFileIterable):
         if selection.columns is not None:
             if self.pos != 0 or self._pending_rows:
                 raise NotImplementedError("Parquet projection pushdown requires a fresh reader")
-            self._batch_iterator = self.reader.iter_batches(
-                batch_size=target,
-                columns=list(selection.columns),
-            )
+            self._batch_iterator = self._scan(target, list(selection.columns))
 
         def rows():
             for batch in self._batch_iterator:

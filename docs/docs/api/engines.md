@@ -60,6 +60,9 @@ The DuckDB engine provides high-performance querying capabilities using the Duck
 
 - **Formats**: CSV, JSONL, NDJSON, JSON, Parquet
 - **Compression**: GZIP (`.gz`), ZStandard (`.zst`, `.zstd`)
+- **Parquet directories and patterns**: see [Parquet](/formats/parquet#directories-and-partitioned-datasets)
+
+The format comes from the file extension. Pass `format=` for other names, for example `open_iterable('export', engine='duckdb', format='parquet')`.
 
 ### Installation
 
