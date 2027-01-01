@@ -5,8 +5,24 @@ import pytest
 pytest.importorskip("lxml", reason="lxml is required for ZIP-XML support")
 
 from iterable.datatypes import ZIPXMLSource  # noqa: E402
+from iterable.exceptions import FormatParseError  # noqa: E402
 
 GOLDEN_ZIPXML = "fixtures/test_zipxml.zip"
+
+NO_RECORDS = "<root/>"
+OTHER_TAG = "<root><other>x</other></root>"
+
+
+def _items(*values):
+    return "<root>" + "".join(f"<item>{value}</item>" for value in values) + "</root>"
+
+
+def _archive(path, *documents):
+    """Write an archive with the documents as 0.xml, 1.xml and so on."""
+    with zipfile.ZipFile(path, "w") as zf:
+        for num, document in enumerate(documents):
+            zf.writestr(f"{num}.xml", document)
+    return str(path)
 
 
 class TestZIPXML:
@@ -132,3 +148,57 @@ class TestZIPXML:
         assert isinstance(tables, list)
         assert len(tables) == 0
         source.close()
+
+
+class TestFilesWithoutRecords:
+    @pytest.mark.parametrize(
+        ("documents", "expected"),
+        [
+            pytest.param([NO_RECORDS, _items(1, 2), _items(3)], ["1", "2", "3"], id="first"),
+            pytest.param([_items(1), NO_RECORDS, _items(2, 3)], ["1", "2", "3"], id="middle"),
+            pytest.param([_items(1), OTHER_TAG, _items(2)], ["1", "2"], id="other-tag"),
+            pytest.param([NO_RECORDS, NO_RECORDS, OTHER_TAG, _items(1)], ["1"], id="several-first"),
+            pytest.param([_items(1), NO_RECORDS, OTHER_TAG, NO_RECORDS, _items(2)], ["1", "2"], id="several-middle"),
+            pytest.param([_items(1), NO_RECORDS], ["1"], id="last"),
+            pytest.param([_items(1), NO_RECORDS, NO_RECORDS], ["1"], id="several-last"),
+            pytest.param([_items(1), NO_RECORDS, _items(2), NO_RECORDS, _items(3)], ["1", "2", "3"], id="alternating"),
+            pytest.param([NO_RECORDS, OTHER_TAG], [], id="all"),
+        ],
+    )
+    def test_passed_over(self, tmp_path, documents, expected):
+        with ZIPXMLSource(_archive(tmp_path / "test.zip", *documents), tagname="item") as source:
+            assert list(source) == expected
+            with pytest.raises(StopIteration):
+                source.read()
+
+            source.reset()
+            assert source.read_bulk(100) == expected
+            assert source.read_bulk(100) == []
+
+    def test_many_files(self, tmp_path):
+        """The number of files without records in a row is not limited."""
+        documents = [_items(1), *[NO_RECORDS] * 2000, _items(2)]
+        with ZIPXMLSource(_archive(tmp_path / "test.zip", *documents), tagname="item") as source:
+            assert list(source) == ["1", "2"]
+
+
+class TestMissingTagname:
+    @pytest.mark.parametrize("tagname", [None, ""])
+    @pytest.mark.parametrize("on_error", ["raise", "skip", "warn"])
+    def test_raises(self, tmp_path, tagname, on_error):
+        archive = _archive(tmp_path / "test.zip", _items(1))
+        with ZIPXMLSource(archive, tagname=tagname, options={"on_error": on_error}) as source:
+            with pytest.raises(FormatParseError, match="tagname parameter is required"):
+                source.read()
+            with pytest.raises(FormatParseError, match="tagname parameter is required"):
+                list(source)
+            with pytest.raises(FormatParseError, match="tagname parameter is required"):
+                source.read_bulk(10)
+
+    def test_list_tables_does_not_need_it(self, tmp_path):
+        with ZIPXMLSource(_archive(tmp_path / "test.zip", _items(1), _items(2))) as source:
+            assert source.list_tables() == ["0.xml", "1.xml"]
+
+    def test_tagname_from_options(self, tmp_path):
+        with ZIPXMLSource(_archive(tmp_path / "test.zip", _items(1)), options={"tagname": "item"}) as source:
+            assert list(source) == ["1"]

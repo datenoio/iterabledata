@@ -123,6 +123,8 @@ The ZIPXML implementation:
 3. Extracts records matching the specified tag name
 4. Yields records from all XML files sequentially
 
+Files without a matching element are passed over.
+
 ## Error Handling
 
 ```python
