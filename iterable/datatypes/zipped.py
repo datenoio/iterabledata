@@ -96,13 +96,16 @@ class ZIPSourceWrapper(BaseFileIterable):
         return False
 
     def read(self, skip_empty: bool = True) -> dict:
-        """Read single record."""
-        try:
-            return self.read_single()
-        except StopIteration:
-            if self.iterfile():
+        """Read single record.
+
+        At the end of a file the next one is opened. Files without records are passed over.
+        """
+        while True:
+            try:
                 return self.read_single()
-            raise StopIteration from None
+            except StopIteration:
+                if not self.iterfile():
+                    raise StopIteration from None
 
     def __iter__(self) -> ZIPSourceWrapper:
         self.filenum = 0
