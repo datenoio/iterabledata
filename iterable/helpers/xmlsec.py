@@ -250,6 +250,40 @@ def safe_iterparse(source: Any, events: tuple[str, ...] | None = None, recover: 
     return _checked_events(etree, source, kwargs)
 
 
+def _check_end(context: Any, reader: _TailReader, last: Any, late: list[Any]) -> tuple[list[Any], XMLBreakError | None]:
+    """Find out whether a document that was read with ``iterparse`` breaks off.
+
+    Args:
+        context: The ``iterparse`` object, after its last event
+        reader: Source of ``context``
+        last: The last event before the end of the data, or the first of ``late``
+        late: Events that came after the end of the data
+
+    Returns:
+        The events of ``late`` that belong to complete elements, and the error if the document breaks off.
+    """
+    root = context.root
+    if root is None:
+        return [], XMLBreakError("no XML document element")
+    errors = list(context.error_log.filter_from_fatals())
+    closed = not late and last is not None and last[1] is root
+    if not errors or closed:
+        return late, None
+    tags = _tail_tags(reader.tail, root)
+    # An unescaped "<" stops the incremental parser: it ignores the rest of the document.
+    stopped = any(e.type_name == "ERR_NAME_REQUIRED" and e.message.startswith("StartTag") for e in errors)
+    # If the data was released, only a wrong end tag can leave the root element of a complete document open.
+    unbalanced = not reader.released or any(e.type_name == "ERR_TAG_NAME_MISMATCH" for e in errors)
+    if not stopped and unbalanced and _is_complete(root, errors, tags):
+        return late, None
+    complete: list[Any] = []
+    if not reader.released:
+        # Some elements can be complete, because the parser has held them back.
+        open_elements = _last_branch(root) if stopped else _open_elements(root, tags)
+        complete = [(event, elem) for event, elem in late if elem not in open_elements]
+    return complete, XMLBreakError(_break_message(root, errors, reader.released), root=root)
+
+
 def _checked_events(etree: Any, source: Any, kwargs: dict[str, Any]) -> Iterator[Any]:
     """Yield the events of a document and raise where it breaks off."""
     if not hasattr(source, "read"):
@@ -275,27 +309,10 @@ def _checked_events(etree: Any, source: Any, kwargs: dict[str, Any]) -> Iterator
             raise
         raise XMLBreakError("no XML document element") from e
 
-    root = context.root
-    if root is None:
-        raise XMLBreakError("no XML document element")
-    errors = list(context.error_log.filter_from_fatals())
-    closed = not late and item is not None and item[1] is root
-    if not errors or closed:
-        yield from late
-        return
-    tags = _tail_tags(reader.tail, root)
-    # An unescaped "<" stops the incremental parser: it ignores the rest of the document.
-    stopped = any(e.type_name == "ERR_NAME_REQUIRED" and e.message.startswith("StartTag") for e in errors)
-    # If the data was released, only a wrong end tag can leave the root element of a complete document open.
-    unbalanced = not reader.released or any(e.type_name == "ERR_TAG_NAME_MISMATCH" for e in errors)
-    if not stopped and unbalanced and _is_complete(root, errors, tags):
-        yield from late
-        return
-    if not reader.released:
-        # Some elements can be complete, because the parser has held them back.
-        open_elements = _last_branch(root) if stopped else _open_elements(root, tags)
-        yield from [(event, elem) for event, elem in late if elem not in open_elements]
-    raise XMLBreakError(_break_message(root, errors, reader.released), root=root)
+    complete, error = _check_end(context, reader, item, late)
+    yield from complete
+    if error is not None:
+        raise error
 
 
 def parse_for_reader(reader: Any, source: Any, empty_ok: bool = False) -> tuple[Any, list[Any]]:
