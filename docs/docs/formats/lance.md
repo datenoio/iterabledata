@@ -8,7 +8,15 @@ Lance is a modern columnar data format designed to optimize machine learning (ML
 
 - `.lance` - Lance dataset (directory-based format)
 
-**Note**: Lance datasets are stored as directories, not single files. When you specify a filename ending with `.lance`, the extension is removed to get the directory path.
+**Note**: Lance datasets are stored as directories, not single files. The dataset is read from and written to exactly the path you give: `data.lance` is a directory named `data.lance`, the same one `lance.dataset("data.lance")` opens.
+
+### Datasets written by version 1.2.0 and earlier
+
+Earlier versions removed the `.lance` extension, so `data.lance` was written to a directory named `data`. Reading `data.lance` still finds that dataset when `data.lance` does not exist. Writing never uses the old name: `write_mode: 'append'` on `data.lance` starts a new dataset there, and later reads return only the new one. Rename the old directory before you append to it:
+
+```bash
+mv data data.lance
+```
 
 ## Implementation Details
 
