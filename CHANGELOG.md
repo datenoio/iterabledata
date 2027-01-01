@@ -30,6 +30,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   an error. Other subclasses of `ZIPSourceWrapper` were affected too.
 - ZIP XML: reading without `tagname` raises `FormatParseError`, which says that the parameter is required. It
   gave no records and no error.
+- **ZIP XML: `.zip` files open with `"format": "zipxml"`.** They raised `ValueError: ZIPXMLSource requires a
+  filename`, because `.zip` selected the ZIP codec. Only files with the extension `.zipxml` could be opened.
+  The documentation showed `open_iterable("archive.zip")` without the format, which does not work.
+- **ZIP XML: a `for` loop goes on from the current position**, as in the other formats. It opened the first file
+  again but went on with the old XML reader, so a second loop lost the records of the first file, and a loop
+  after `read()` could give a record twice. A second loop now gives no records; call `reset()` to start again.
+  This applies to all subclasses of `ZIPSourceWrapper`. `validation_hook` and `read_ahead`, which were ignored
+  in loops, work now.
+- ZIP XML: directories in the archive and macOS metadata (`__MACOSX/`, `.DS_Store`) are passed over, and an
+  archive without files gives no records. Directories raised `XMLSyntaxError`, and an empty archive `TypeError`.
+- ZIP XML: files that are not XML, such as `readme.txt`, are passed over. Files with the extension `.xml` are
+  always read, and files with other names if their content starts with `<`. `list_tables()` gives the same
+  files; it left out XML files with other names.
 
 ## [1.3.0] - 2027-01-01
 

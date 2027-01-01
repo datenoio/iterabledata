@@ -322,7 +322,8 @@ def _apply_explicit_format(result: FileTypeResult, iterableargs: IterableArgs) -
 
     An explicit format keeps the compression codec named by the file's last extension
     (``x.csv.gz`` with ``format="csv"`` is still gunzipped); an explicit ``codec`` hint
-    selects the codec for names that do not carry one.
+    selects the codec for names that do not carry one. A format that opens the archive itself
+    (``archive_codec``, such as ``zipxml`` for ``x.zip``) gets no codec for it.
     """
     explicit_format = iterableargs.get("format")
     explicit_codec = iterableargs.get("codec")
@@ -333,11 +334,14 @@ def _apply_explicit_format(result: FileTypeResult, iterableargs: IterableArgs) -
         return
     format_id = explicit_format.lower()
     if format_id in _get_format_registry():
-        result["datatype"] = _datatype_class(format_id)
+        datatype = _datatype_class(format_id)
+        result["datatype"] = datatype
         result["success"] = True
         if explicit_codec is None:
             codec_id = _codec_id_from_name(result.get("filename"))
             result["codec"] = _codec_class(codec_id) if codec_id else None
+        if codec_id is not None and codec_id == getattr(datatype, "archive_codec", None):
+            result["codec"] = None
         result["confidence"] = 1.0
         result["detection_method"] = "explicit"
 

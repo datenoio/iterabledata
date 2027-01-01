@@ -2,12 +2,39 @@ from __future__ import annotations
 
 import zipfile
 from collections.abc import Iterator
-from typing import Any
+from typing import IO, Any
 
 from ..exceptions import FormatParseError
 from ..helpers.xmlsec import iterparse_for_reader
 from .xml import etree_to_dict
-from .zipped import ZIPSourceWrapper
+from .zipped import ZIPSourceWrapper, archive_files
+
+# What can come before the first "<" of an XML document: byte order marks, white space, and the
+# zero bytes of UTF-16 and UTF-32.
+_BEFORE_XML = b"\xef\xbb\xbf\xff\xfe\0 \t\r\n"
+
+
+def _is_xml_file(name: str, file: IO[bytes]) -> bool:
+    """Whether a file of the archive is an XML file, by its name or by the start of its content.
+
+    The name comes first, so that an ``.xml`` file with other content is reported, not passed over.
+    """
+    if name.lower().endswith(".xml"):
+        return True
+    while chunk := file.read(4096):
+        if start := chunk.lstrip(_BEFORE_XML):
+            return start.startswith(b"<")
+    return False
+
+
+def _xml_files(archive: zipfile.ZipFile) -> list[str]:
+    """Sorted names of the XML files in an archive."""
+    names = []
+    for name in archive_files(archive):
+        with archive.open(name) as file:
+            if _is_xml_file(name, file):
+                names.append(name)
+    return sorted(names)
 
 
 class ZIPXMLSource(ZIPSourceWrapper):
@@ -40,11 +67,15 @@ class ZIPXMLSource(ZIPSourceWrapper):
         super().reset()
         self.reader = self._element_reader()
 
-    def _element_reader(self) -> Iterator[Any] | None:
-        """Elements of the current file."""
-        if self.current_file is None:
-            return None
-        return iterparse_for_reader(self, self.current_file, entry=self.filenames[self.filenum])
+    def _element_reader(self) -> Iterator[Any]:
+        """Elements of the current file; none if it is not an XML file."""
+        file = self.current_file
+        if file is None:
+            return
+        name = self.filenames[self.filenum]
+        if _is_xml_file(name, file):
+            file.seek(0)
+            yield from iterparse_for_reader(self, file, entry=name)
 
     def is_flat(self) -> bool:
         return False
@@ -72,8 +103,7 @@ class ZIPXMLSource(ZIPSourceWrapper):
             # Try to use open ZIP if available (from ZIPSourceWrapper parent)
             if hasattr(self, "fobj") and self.fobj is not None:
                 try:
-                    xml_files = [name for name in self.fobj.namelist() if name.lower().endswith(".xml")]
-                    return sorted(xml_files) if xml_files else []
+                    return _xml_files(self.fobj)
                 except (AttributeError, OSError):
                     return None
             return None
@@ -81,8 +111,7 @@ class ZIPXMLSource(ZIPSourceWrapper):
         # Open ZIP and list XML files
         try:
             with zipfile.ZipFile(target_filename, "r") as zf:
-                xml_files = [name for name in zf.namelist() if name.lower().endswith(".xml")]
-                return sorted(xml_files) if xml_files else []
+                return _xml_files(zf)
         except Exception:
             return None
 
