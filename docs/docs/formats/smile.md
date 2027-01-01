@@ -4,6 +4,8 @@
 
 SMILE (Smile is a Machine-Interchangeable Language for Everything) is a binary data format similar to JSON but more compact. It was developed by the Jackson JSON library team and provides efficient binary serialization of JSON-like data structures.
 
+Support is **experimental**: no package on PyPI provides the module that it needs (see Limitations).
+
 ## File Extensions
 
 - `.smile` - SMILE format files
@@ -13,7 +15,7 @@ SMILE (Smile is a Machine-Interchangeable Language for Everything) is a binary d
 ### Reading
 
 The SMILE implementation:
-- Imports `smile` when installed (there is no PyPI extra; see Limitations)
+- Needs a module named `smile` with `loads()` and `dumps()` (see Limitations)
 - Reads binary SMILE data
 - Supports single documents or arrays
 - Converts SMILE data to Python objects
@@ -53,7 +55,7 @@ No specific parameters required.
 
 ## Limitations
 
-1. **Not on PyPI**: There is no `iterabledata` extra for SMILE. The reader imports `smile` and the ImportError names `smile-json`, which is not a pip-installable package today.
+1. **Not on PyPI**: No package on PyPI provides the `smile` module, so `ImportError` is raised unless you supply one. The package named `smile` there is an unrelated project.
 2. **Binary format**: Not human-readable
 3. **Memory usage**: Entire file may be loaded into memory
 4. **Less common**: Not as widely used as JSON or MessagePack

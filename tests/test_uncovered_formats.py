@@ -95,7 +95,7 @@ class TestUncoveredFormatRoundTrip:
 
 class TestFlexBuffersRoundTrip:
     def test_write_read_single_record(self, tmp_path):
-        pytest.importorskip("flexbuffers")
+        pytest.importorskip("flatbuffers.flexbuffers")
         cls = _load_class("flexbuffers")
         target = tmp_path / "sample.flexbuf"
 

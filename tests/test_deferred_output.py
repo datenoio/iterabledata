@@ -26,6 +26,7 @@ OUTPUTS = [
     pytest.param("gml", "lxml", FEATURE, id="gml"),
     pytest.param("mbox", None, {"from": "a@example.com", "subject": "s", "body": "b"}, id="mbox"),
     pytest.param("npy", "numpy", {"a": 1.0}, id="npy"),
+    pytest.param("flexbuf", "flatbuffers.flexbuffers", ROW, id="flexbuffers"),
     pytest.param("parquet", "pyarrow", ROW, id="parquet"),
     pytest.param("arrow", "pyarrow", ROW, id="arrow"),
     pytest.param("avro", "avro", ROW, id="avro"),

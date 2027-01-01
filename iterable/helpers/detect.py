@@ -263,6 +263,24 @@ _COMPOUND_FORMATS: dict[str, str] = {
     "iati.xml": "iati",
 }
 
+# Compound suffixes of formats without a reader, whose last extension belongs to another format
+# (``.pbf`` is also a Mapbox Vector Tile). They must not open with the reader of that format.
+_UNSUPPORTED_COMPOUND_FORMATS: dict[str, str] = {
+    "osm.pbf": "OpenStreetMap PBF extracts have no reader; '.pbf' alone is read as a Mapbox Vector Tile",
+}
+
+
+def unsupported_compound_format(filename: str) -> tuple[str, str] | None:
+    """Return ``(suffix, reason)`` when the name ends in a known suffix that has no reader."""
+    lowered = filename.lower()
+    stem, last = os.path.splitext(lowered)
+    if last[1:] in _get_codec_registry():
+        lowered = stem
+    for suffix, reason in _UNSUPPORTED_COMPOUND_FORMATS.items():
+        if lowered.endswith(f".{suffix}"):
+            return suffix, reason
+    return None
+
 
 def _split_extension(name: str) -> tuple[str, str]:
     """Split a file name into its stem and its extension, without the dot between them.
@@ -386,6 +404,9 @@ def _detect_by_filename(filename: str, debug: bool) -> FileTypeResult:
 
     format_registry = _get_format_registry()
     codec_registry = _get_codec_registry()
+
+    if unsupported_compound_format(filename) is not None:
+        return _new_file_type_result(filename)
 
     compound = _detect_compound_format(filename, codec_registry)
     if compound is not None:

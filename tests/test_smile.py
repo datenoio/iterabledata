@@ -5,14 +5,14 @@ import pytest
 from iterable.datatypes import SMILEIterable
 
 try:
-    import smile  # noqa: F401
+    import smile
 
-    HAS_SMILE = True
+    HAS_SMILE = hasattr(smile, "loads") and hasattr(smile, "dumps")
 except ImportError:
     HAS_SMILE = False
 
 
-@pytest.mark.skipif(not HAS_SMILE, reason="SMILE support requires 'smile-json' package")
+@pytest.mark.skipif(not HAS_SMILE, reason="SMILE support requires a 'smile' module with loads() and dumps()")
 class TestSMILE:
     def test_id(self):
         datatype_id = SMILEIterable.id()

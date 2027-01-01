@@ -55,7 +55,7 @@ Iterable Data supports a wide variety of data formats, from common formats like 
 | [EDN](/formats/edn) | `.edn` | Text | No | ✅ | ✅ | `edn_format` or `pyedn` | [Details](/formats/edn) |
 | [EML](/formats/eml) | `.eml` | Text | No | ✅ | ✅ | - | [Details](/formats/eml) |
 | [FlatBuffers](/formats/flatbuffers) | `.fbs` | Binary | No | ✅ | ❌ | `flatbuffers` | [Details](/formats/flatbuffers) |
-| [FlexBuffers](/formats/flexbuffers) | `.flexbuf` | Binary | No | ✅ | ✅ | `flexbuffers` (not on PyPI) | [Details](/formats/flexbuffers) |
+| [FlexBuffers](/formats/flexbuffers) | `.flexbuf` | Binary | No | ✅ | ✅ | `flatbuffers` (`[fbs]`) | [Details](/formats/flexbuffers) |
 | [Apache Flink](/formats/flink) | `.ckpt` | Binary | No | ✅ | ✅ | - | [Details](/formats/flink) |
 | [Fixed Width](/formats/fwf) | `.fwf`, `.fixed` | Text | Yes | ✅ | ✅ | - | [Details](/formats/fwf) |
 | [GELF](/formats/gelf) | `.gelf` | Text | Yes | ✅ | ✅ | - | [Details](/formats/gelf) |
@@ -98,7 +98,7 @@ Iterable Data supports a wide variety of data formats, from common formats like 
 | [SAS](/formats/sas) | `.sas`, `.sas7bdat` | Binary | Yes | ✅ | ❌ | `pyreadstat` (`[stats]`) | [Details](/formats/sas) |
 | [SequenceFile](/formats/sequencefile) | `.seq`, `.sequencefile` | Binary | No | ✅ | ✅ | - | [Details](/formats/sequencefile) |
 | [Shapefile](/formats/shapefile) | `.shp`, `.shapefile` | Binary | No | ✅ | ✅ | `pyshp` | [Details](/formats/shapefile) |
-| [SMILE](/formats/smile) | `.smile` | Binary | No | ✅ | ✅ | `smile-json` (not on PyPI) | [Details](/formats/smile) |
+| [SMILE](/formats/smile) | `.smile` | Binary | No | ✅ | ✅ | `smile` module (not on PyPI) | [Details](/formats/smile) |
 | [SPSS](/formats/spss) | `.sav`, `.spss` | Binary | Yes | ✅ | ❌ | `pyreadstat` | [Details](/formats/spss) |
 | [SQLite](/formats/sqlite) | `.db`, `.sqlite` | Binary | Yes | ✅ | ✅ | - | [Details](/formats/sqlite) |
 | [DuckDB](/formats/duckdb) | `.duckdb`, `.ddb` | Binary | Yes | ✅ | ✅ | `duckdb` | [Details](/formats/duckdb) |

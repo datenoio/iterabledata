@@ -5,7 +5,8 @@ import typing
 try:
     import smile
 
-    HAS_SMILE = True
+    # The ``smile`` package on PyPI is an unrelated project without these functions.
+    HAS_SMILE = hasattr(smile, "loads") and hasattr(smile, "dumps")
 except ImportError:
     HAS_SMILE = False
 
@@ -29,7 +30,10 @@ class SMILEIterable(BaseFileIterable):
         if options is None:
             options = {}
         if not HAS_SMILE:
-            raise ImportError("SMILE support requires 'smile-json' package")
+            raise ImportError(
+                "SMILE support requires a module named 'smile' with loads() and dumps(). "
+                "No PyPI package provides it; the 'smile' package there is unrelated."
+            )
         super().__init__(filename, stream, codec=codec, mode=mode, binary=True, options=options)
         self.reset()
         pass

@@ -1980,14 +1980,14 @@
       "tables": false,
       "totals": false,
       "writable": true,
-      "write_memory": "bounded"
+      "write_memory": "whole_output"
     },
     "class": "FlexBuffersIterable",
     "codec_support": [],
     "description": "FlexBuffers is a schemaless binary serialization format developed by Google as part of FlatBuffers.",
     "doc_url": "docs/docs/formats/flexbuffers.md",
     "example_args": null,
-    "extra": null,
+    "extra": "fbs",
     "flat": false,
     "id": "flexbuf",
     "limitations": [],
@@ -2002,7 +2002,7 @@
     "text": false,
     "totals": false,
     "writable": true,
-    "write_memory": "bounded"
+    "write_memory": "whole_output"
   },
   "fq": {
     "aliases": [
@@ -3157,7 +3157,7 @@
       "tables": false,
       "totals": false,
       "writable": true,
-      "write_memory": "bounded"
+      "write_memory": "whole_output"
     },
     "class": "ICALIterable",
     "codec_support": [],
@@ -3179,7 +3179,7 @@
     "text": true,
     "totals": false,
     "writable": true,
-    "write_memory": "bounded"
+    "write_memory": "whole_output"
   },
   "ilp": {
     "aliases": [],
@@ -5802,7 +5802,7 @@
       "codec_support": [],
       "compression": null,
       "flat_only": false,
-      "maturity": "stable",
+      "maturity": "experimental",
       "native_bulk_read": false,
       "native_bulk_write": false,
       "nested": true,
@@ -5824,8 +5824,10 @@
     "extra": null,
     "flat": false,
     "id": "smile",
-    "limitations": [],
-    "maturity": "stable",
+    "limitations": [
+      "Requires a 'smile' module with loads() and dumps(); no PyPI package provides it"
+    ],
+    "maturity": "experimental",
     "module": "iterable.datatypes.smile",
     "native_bulk_read": false,
     "native_bulk_write": false,
@@ -6087,7 +6089,7 @@
       "tables": false,
       "totals": false,
       "writable": true,
-      "write_memory": "bounded"
+      "write_memory": "whole_output"
     },
     "class": "TOMLIterable",
     "codec_support": [],
@@ -6109,7 +6111,7 @@
     "text": true,
     "totals": false,
     "writable": true,
-    "write_memory": "bounded"
+    "write_memory": "whole_output"
   },
   "topojson": {
     "aliases": [],

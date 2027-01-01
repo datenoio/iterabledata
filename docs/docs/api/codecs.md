@@ -38,15 +38,34 @@ x86-64, so reads use zlib unless `backend="isal"` is set. Output is always a sta
 | Gzip | `.gz` | (stdlib) | Default profile level 6 |
 | Bzip2 | `.bz2` | (stdlib) | |
 | LZMA | `.xz`, `.lzma` | (stdlib) | |
-| ZIP | `.zip` | (stdlib) | Reads the first member by default. Writes an archive with one file, named without `.zip` |
+| ZIP | `.zip` | (stdlib) | Reads [one file of the archive](#archives-with-several-files). Writes an archive with one file, named without `.zip` |
 | LZ4 | `.lz4` | `[compression]` | |
 | Brotli | `.br` | `[compression]` | |
 | Zstandard | `.zst`, `.zstd` | `[compression]` | DuckDB engine supports zstd |
 | Snappy | `.snappy`, `.sz` | `[compression]` | Fixed compression level. Framed streams are bounded; legacy raw blobs buffer the whole input |
 | LZO | `.lzo`, `.lzop` | `[compression]` | Writes `ILZO1` block framing (not the `lzop` container). Legacy raw LZO remains readable with full buffering |
-| 7-Zip | `.7z` | `[compression]` (`py7zr`) | Opens the first archive member. Read only: writing raises `WriteNotSupportedError` |
+| 7-Zip | `.7z` | `[compression]` (`py7zr` 1.0 or later) | Reads [one file of the archive](#archives-with-several-files), unpacked to a temporary file first. Read only: writing raises `WriteNotSupportedError` |
 
 The DuckDB engine only supports **gzip** and **zstd** codecs. Use `engine="internal"` (the default) for other codecs and for [cloud storage](/api/cloud-storage).
+
+### Archives with several files
+
+The ZIP and 7z codecs read one file: the first one in the archive, without counting directories and macOS
+metadata (`__MACOSX/`, `.DS_Store`). If the archive holds other files, a `UserWarning` names them.
+Use `member` to pick a file by its path in the archive or by its name:
+
+```python
+with open_iterable("gtfs.zip", format="csv", codecargs={"member": "stops.txt"}) as source:
+    for row in source:
+        print(row)
+```
+
+`ReadError` is raised when no file, or more than one, has that name. Zipped Shapefiles and
+[TAR](/formats/tar) archives are read by their own formats, without these codecs.
+
+7z files are unpacked to a temporary file when they are opened and again on `reset()`, so the disk
+needs room for the unpacked data. Memory use does not depend on its size, but very repetitive data
+can take a few hundred megabytes.
 
 ### Listing codecs
 
