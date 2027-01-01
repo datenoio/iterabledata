@@ -26,8 +26,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     ends with `\\` swallowed the fields after it. `\\` and `\r` are now decoded, and carriage
     returns are written as `\r` instead of splitting the record.
   - Line Protocol tags: an escaped comma (`t=a\,b`) no longer cuts the value, an unpaired double
-    quote no longer hides the fields, and a value can end with a backslash, a space or a tab. Line
-    breaks in tag values still cannot be written: the format has no escape for them.
+    quote no longer hides the fields, and a value can end with a backslash, a space or a tab.
+- **InfluxDB Line Protocol: names are escaped and decoded.** Commas, spaces and `=` in tag keys and
+  field keys, and commas and spaces in measurements, are escaped on write and decoded on read, so
+  these names read back unchanged. Double quotes in field keys no longer hide the fields or the
+  timestamp. This changes both written files and the names read from existing ones: `my\ m` is now
+  read as `my m`. Code that escapes names itself must stop, or they are escaped twice.
+- **InfluxDB Line Protocol: records that the format cannot represent raise `ValueError`** on write
+  instead of producing broken lines or other records: a line break in a name or a tag value, a name
+  that ends with a backslash, and a name with a comma or a space right after a tag value that ends
+  with a backslash.
 
 ## [1.2.0] - 2026-11-08
 

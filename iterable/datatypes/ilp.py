@@ -11,25 +11,31 @@ from ..types import Row
 # The measurement and tags, up to the first space that separates them from the fields. A
 # backslash escapes only the character after it and is otherwise literal here, so '\\ ' is a
 # backslash and an escaped space. Quotes are ordinary characters, except that spaces between two
-# quotes do not separate when no '=' comes before the closing quote ('"my m",t=1 x=1').
-_HEAD_RE = re.compile(r'(?:[^ "\\]+|\\ ?|"[^ "\\]*(?:\\.[^ "\\]*)*(?: [^"=]*)?"|")*', re.DOTALL)
+# quotes do not separate when no '=' comes before the closing quote and a separator follows it
+# ('"my m",t=1 x=1'). Without a separator, the second quote is in a field key ('m,t=5" a"b=1').
+_HEAD_RE = re.compile(r'(?:[^ "\\]+|\\ ?|"[^ "\\]*(?:\\.[^ "\\]*)*(?:"| [^"=]*"(?=[, ]))|")*', re.DOTALL)
 
 # Separator between tags
 _TAG_COMMA_RE = re.compile(r"(?<!\\),")
 
 # A tag value that ends with a backslash makes the separator after it look escaped. The value
 # itself cannot contain an unescaped '=', so a name and '=' after the separator show that it is
-# a real one: 't=C:\,u=1' is two tags, and 't=C:\ x=1' is a tag and a field. A tag key can contain
-# an escaped space too, so the last pattern checks that the space is in a value; the one before it
-# is a cheap test that rules out most lines.
-_TAG_AFTER_BACKSLASH_RE = re.compile(r"\\,([^,=]+)(?<!\\)=")
-_NAME_AFTER_SPACE_RE = re.compile(r"\\ [^,= ]+(?<!\\)=")
-_FIELD_AFTER_BACKSLASH_RE = re.compile(r"(?<!\\)=(?:[^,=\\]|\\[,=]?)*\\(?= [^,= ]+(?<!\\)=)")
+# a real one: 't=C:\,u=1' is two tags, and 't=C:\ x=1' is a tag and a field. The name has no comma
+# or space, not even an escaped one: the writer rejects such a name after a backslash, because
+# 't=a\,b\,c=1' is the tags 't=a,b\' and 'c=1' already. A tag key can contain an escaped space too,
+# so the last pattern checks that the space is in a value; the one before it is a cheap test that
+# rules out most lines.
+_PLAIN_NAME = r"(?:[^,= \\]|\\=?)+(?<!\\)="
+_TAG_AFTER_BACKSLASH_RE = re.compile(rf"\\,(?={_PLAIN_NAME})")
+_NAME_AFTER_SPACE_RE = re.compile(rf"\\ {_PLAIN_NAME}")
+_FIELD_AFTER_BACKSLASH_RE = re.compile(rf"(?<!\\)=(?:[^,=\\]|\\[,=]?)*\\(?= {_PLAIN_NAME})")
 
 # Runs of spaces outside quotes in the fields. Escaped characters and whole quoted strings are
 # consumed as single matches, so a match that starts with a space is always a separator
-# candidate. An unclosed quote runs to the end of the line.
-_SCAN_RE = re.compile(r'\\.|"[^"\\]*(?:\\.[^"\\]*)*(?:"|\\?\Z)| +', re.DOTALL)
+# candidate. A string starts right after an unescaped '='; other quotes, as in a field key, are
+# ordinary characters. An unclosed quote runs to the end of the line.
+# '[ ] *' is ' +' with a literal first, which lets the engine skip to the next candidate faster.
+_SCAN_RE = re.compile(r'\\.|="(?<!\\=")[^"\\]*(?:\\.[^"\\]*)*(?:"|\\?\Z)|[ ] *', re.DOTALL)
 
 # A quoted field value. Backslashes pair with the next character, so the quote after an escaped
 # backslash closes the string.
@@ -49,7 +55,9 @@ def _split_line_parts(line: str) -> tuple[str, str, str | None]:
     last_eq = line.rfind("=")
     head_end = _HEAD_RE.match(line).end()  # type: ignore[union-attr]  # matches any string
     if _NAME_AFTER_SPACE_RE.search(line, 0, head_end):
-        backslash = _FIELD_AFTER_BACKSLASH_RE.search(line, 0, head_end)
+        # Look in the tags only: an '=' in the measurement is never escaped
+        first_comma = _TAG_COMMA_RE.search(line, 0, head_end)
+        backslash = first_comma and _FIELD_AFTER_BACKSLASH_RE.search(line, first_comma.end(), head_end)
         if backslash:
             head_end = backslash.end()
     if head_end >= last_eq:
@@ -66,15 +74,23 @@ def _split_line_parts(line: str) -> tuple[str, str, str | None]:
     return head, line[head_end + 1 :].strip(), None
 
 
+def _find_equals(text: str, start: int) -> int:
+    """Position of the first '=' at or after start that is not escaped, or -1."""
+    pos = text.find("=", start)
+    while pos > start and text[pos - 1] == "\\":
+        pos = text.find("=", pos + 1)
+    return pos
+
+
 def _parse_measurement_and_tags(measurement_part: str) -> tuple[str, dict]:
     """Split the measurement part into (measurement, tags).
 
     Tags come after the measurement, separated by commas, and have '=' signs;
     a comma without a following '=' is part of the measurement name. Escaped commas and
-    '=' signs do not separate. The measurement and the tag keys are kept as written.
+    '=' signs do not separate.
     """
     if "," not in measurement_part:
-        return measurement_part, {}
+        return unescape_measurement(measurement_part), {}
 
     if "\\," in measurement_part:
         measurement, *tag_parts = _TAG_COMMA_RE.split(measurement_part)
@@ -84,23 +100,28 @@ def _parse_measurement_and_tags(measurement_part: str) -> tuple[str, dict]:
     # Check if there's an = sign after the first comma (indicating tags)
     if measurement_part.find("=", len(measurement)) == -1:
         # No tags, comma is part of measurement name
-        return measurement_part, {}
+        return unescape_measurement(measurement_part), {}
 
     tags = {}
+    if "\\" not in measurement_part:
+        for tag_part in tag_parts:
+            key, _, value = tag_part.partition("=")
+            if key and len(key) < len(tag_part):  # Skip tags without a name or a '='
+                tags[key] = value
+        return measurement, tags
+
     for tag_part in tag_parts:
-        # Split on the first = that is not escaped
-        eq_pos = tag_part.find("=")
-        while eq_pos > 0 and tag_part[eq_pos - 1] == "\\":
-            eq_pos = tag_part.find("=", eq_pos + 1)
+        eq_pos = _find_equals(tag_part, 0)
         if eq_pos <= 0:
             continue
         key, start = tag_part[:eq_pos], eq_pos + 1
         if "\\," in tag_part:
             for match in _TAG_AFTER_BACKSLASH_RE.finditer(tag_part, start):
-                tags[key] = unescape_value(tag_part[start : match.start() + 1])
-                key, start = match[1], match.end()
-        tags[key] = unescape_value(tag_part[start:])
-    return measurement, tags
+                tags[unescape_value(key)] = unescape_value(tag_part[start : match.start() + 1])
+                eq_pos = _find_equals(tag_part, match.end())
+                key, start = tag_part[match.end() : eq_pos], eq_pos + 1
+        tags[unescape_value(key)] = unescape_value(tag_part[start:])
+    return unescape_measurement(measurement), tags
 
 
 def _find_closing_quote(fields_part: str, quote_start: int) -> int:
@@ -140,13 +161,16 @@ def _parse_fields(fields_part: str) -> dict:
     # Parse fields - need to handle quoted strings properly
     # Fields are separated by commas, but quoted strings can contain commas
     i = 0
+    has_escapes = "\\" in fields_part
     while i < len(fields_part):
-        # Find the next = sign
-        eq_pos = fields_part.find("=", i)
+        # Find the next = sign that is not part of the key
+        eq_pos = _find_equals(fields_part, i) if has_escapes else fields_part.find("=", i)
         if eq_pos == -1:
             break
 
         field_key = fields_part[i:eq_pos]
+        if has_escapes:
+            field_key = unescape_value(field_key)
         field_value, i = _read_field_value(fields_part, eq_pos + 1)
         fields[field_key] = parse_field_value(field_value)
     return fields
@@ -177,9 +201,16 @@ def parse_line_protocol(line: str) -> dict:
     return result
 
 
+def unescape_measurement(value: str) -> str:
+    """Unescape an InfluxDB Line Protocol measurement; a backslash before '=' is literal in it"""
+    if "\\" not in value:
+        return value
+    return value.replace("\\,", ",").replace("\\ ", " ")
+
+
 def unescape_value(value: str) -> str:
-    """Unescape an InfluxDB Line Protocol tag value"""
-    # Commas, spaces and equals signs are the only escaped characters in a tag value. Any other
+    """Unescape an InfluxDB Line Protocol tag value, tag key or field key"""
+    # Commas, spaces and equals signs are the only escaped characters in these. Any other
     # backslash is literal, also one before an escaped character: '\\,' is a backslash and a comma.
     if "\\" not in value:
         return value
@@ -251,6 +282,10 @@ def format_line_protocol(record: dict) -> str:
     - tags: dict (optional)
     - fields: dict (required)
     - time: int or str (optional)
+
+    Raises ValueError for names and tag values that Line Protocol cannot represent: with a line
+    break, a name that ends with a backslash, and a name with a comma or a space right after a tag
+    value that ends with a backslash.
     """
     measurement = record.get("measurement", "")
     tags = record.get("tags", {})
@@ -259,18 +294,17 @@ def format_line_protocol(record: dict) -> str:
 
     # Build measurement part with tags
     # Format: measurement[,tag1=val1,tag2=val2]
-    measurement_with_tags = measurement
+    measurement_with_tags = escape_measurement(measurement)
     if tags:
         tag_parts = []
         for key, value in sorted(tags.items()):
-            tag_parts.append(f"{key}={escape_value(str(value))}")
+            tag_parts.append(f"{escape_value(str(key))}={escape_value(str(value))}")
         measurement_with_tags += "," + ",".join(tag_parts)
 
     # Build fields part
     field_parts = []
     for key, value in fields.items():
-        field_value = format_field_value(value)
-        field_parts.append(f"{key}={field_value}")
+        field_parts.append(f"{escape_value(str(key))}={format_field_value(value)}")
 
     # Combine: measurement[,tags] fields [timestamp]
     line_parts = [measurement_with_tags, ",".join(field_parts)]
@@ -279,11 +313,57 @@ def format_line_protocol(record: dict) -> str:
     if time is not None:
         line_parts.append(str(time))
 
-    return " ".join(line_parts)
+    line = " ".join(line_parts)
+    if "\\" in line or "\n" in line or "\r" in line:
+        # Only these characters make a record unrepresentable, and most lines have none of them
+        _check_representable(measurement, tags or {}, fields)
+    return line
+
+
+def _check_representable(measurement: str, tags: dict, fields: dict) -> None:
+    """Raise ValueError if the names and tag values would read back as something else"""
+    _check_name(measurement, "Measurement")
+    previous_value = ""
+    for key, value in sorted(tags.items()):
+        _check_name(str(key), "Tag key", previous_value)
+        previous_value = str(value)
+        _check_line_breaks(previous_value, "Tag value")
+    for key in fields:
+        _check_name(str(key), "Field key", previous_value)
+        previous_value = ""  # Only the first field key comes right after a tag value
+
+
+def _check_line_breaks(text: str, what: str) -> None:
+    """Reject line breaks, which would split the record: the format has no escape for them"""
+    if "\n" in text or "\r" in text:
+        raise ValueError(f"{what} {text!r} contains a line break, which InfluxDB Line Protocol cannot represent")
+
+
+def _check_name(name: str, what: str, previous_value: str = "") -> None:
+    """Reject a measurement, tag key or field key that would read back as something else.
+
+    previous_value is the tag value that the name is written right after, if any.
+    """
+    _check_line_breaks(name, what)
+    if name.endswith("\\"):
+        raise ValueError(
+            f"{what} {name!r} ends with a backslash, which InfluxDB Line Protocol cannot represent: "
+            "it would escape the separator after the name"
+        )
+    if previous_value.endswith("\\") and ("," in name or " " in name):
+        raise ValueError(
+            f"{what} {name!r} contains a comma or a space and follows the tag value {previous_value!r}, which ends "
+            "with a backslash: InfluxDB Line Protocol cannot represent this combination"
+        )
+
+
+def escape_measurement(value: str) -> str:
+    """Escape an InfluxDB Line Protocol measurement"""
+    return value.replace(",", "\\,").replace(" ", "\\ ")
 
 
 def escape_value(value: str) -> str:
-    """Escape InfluxDB Line Protocol values"""
+    """Escape an InfluxDB Line Protocol tag value, tag key or field key"""
     return value.replace(",", "\\,").replace(" ", "\\ ").replace("=", "\\=")
 
 
