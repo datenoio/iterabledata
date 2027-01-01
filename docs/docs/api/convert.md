@@ -154,6 +154,8 @@ If `True`, displays a progress bar using `tqdm` (if available). Ignored if `sile
 
 If `True`, writes to a temporary file and atomically renames it to the destination upon successful completion. This ensures output files are never left in a partially written state, which is important for production environments. If the conversion fails or is interrupted, the original destination file (if it existed) remains unchanged and the temporary file is cleaned up.
 
+**Local destinations only**: a URL (`s3://`, `gs://`, `az://`, and any other scheme, such as `memory://` or `file://` for Delta, Lance and Zarr) raises `ValueError` before the source is read or anything is written. Object storage has no rename, and writing straight to the URL would not be atomic: an upload that is closed after a failure publishes the rows written so far. To write to a URL, use `atomic=False`, or convert to a local file with `atomic=True` and upload it.
+
 **Note**: Atomic writes only work on the same filesystem. If source and destination are on different filesystems, use `atomic=False` or handle the error appropriately. Default: `False`.
 
 ## Return Value
@@ -526,7 +528,7 @@ Target file extension (e.g., `'parquet'`). Used if `pattern` is `None`. Extensio
 
 #### `atomic` (bool, optional)
 
-If `True`, each file conversion uses atomic writes (writes to temporary file, then atomically renames). Default: `False`.
+If `True`, each file conversion uses atomic writes (writes to temporary file, then atomically renames). `dest` must be a local directory; a URL raises `ValueError` before any file is converted. Default: `False`.
 
 #### `parallel` (bool, optional)
 
