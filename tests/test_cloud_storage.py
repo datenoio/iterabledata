@@ -91,8 +91,6 @@ class TestCloudStorageWithMocks:
     def mock_fsspec_open(self):
         """Create a mock fsspec.open that returns a context with .open() returning file-like."""
         mock_file = io.BytesIO(b"name,age\nAlice,30\nBob,25\n")
-        # CSV code may call stream.reset(); BytesIO has seek(0) not reset
-        mock_file.reset = lambda: mock_file.seek(0)
         mock_context = MagicMock()
         mock_context.__enter__ = MagicMock(return_value=mock_file)
         mock_context.__exit__ = MagicMock(return_value=False)
@@ -101,7 +99,6 @@ class TestCloudStorageWithMocks:
         mock_open = MagicMock(return_value=mock_context)
         return mock_open
 
-    @pytest.mark.skip(reason="Mocked fsspec stream type incompatible with CSVIterable encoding/reader flow")
     def test_s3_csv_read(self, mock_fsspec_open):
         """Test reading CSV from S3"""
         real_import = __import__
@@ -122,13 +119,13 @@ class TestCloudStorageWithMocks:
                 assert rows[0]["name"] == "Alice"
                 assert rows[0]["age"] == "30"
 
-    @pytest.mark.skip(reason="Mocked fsspec stream type incompatible with JSONL reader flow")
     def test_gcs_jsonl_read(self, mock_fsspec_open):
         """Test reading JSONL from GCS"""
         mock_file = io.BytesIO(b'{"name":"Alice","age":30}\n{"name":"Bob","age":25}\n')
         mock_context = MagicMock()
         mock_context.__enter__ = MagicMock(return_value=mock_file)
         mock_context.__exit__ = MagicMock(return_value=False)
+        mock_context.open = MagicMock(return_value=mock_file)
         mock_open = MagicMock(return_value=mock_context)
 
         real_import = __import__
@@ -156,7 +153,6 @@ class TestCloudStorageWithMocks:
         assert _is_cloud_storage_uri("az://container/file.csv") is True
         assert _get_cloud_backend("az://container/file.csv") == "adlfs"
 
-    @pytest.mark.skip(reason="Mocked fsspec stream type incompatible with compressed CSV flow")
     def test_compressed_file_from_s3(self, mock_fsspec_open):
         """Test reading compressed file from S3"""
         # Create a gzipped CSV content
@@ -168,6 +164,7 @@ class TestCloudStorageWithMocks:
         mock_context = MagicMock()
         mock_context.__enter__ = MagicMock(return_value=mock_file)
         mock_context.__exit__ = MagicMock(return_value=False)
+        mock_context.open = MagicMock(return_value=mock_file)
         mock_open = MagicMock(return_value=mock_context)
 
         real_import = __import__
@@ -187,13 +184,13 @@ class TestCloudStorageWithMocks:
                 assert len(rows) == 2
                 assert rows[0]["name"] == "Alice"
 
-    @pytest.mark.skip(reason="Mocked fsspec stream type incompatible with CSVIterable flow")
     def test_storage_options_passed_to_fsspec(self):
         """Test that storage_options are passed to fsspec.open"""
         mock_file = io.BytesIO(b"name,age\nAlice,30\n")
         mock_context = MagicMock()
         mock_context.__enter__ = MagicMock(return_value=mock_file)
         mock_context.__exit__ = MagicMock(return_value=False)
+        mock_context.open = MagicMock(return_value=mock_file)
         mock_open = MagicMock(return_value=mock_context)
 
         storage_options = {"key": "test-key", "secret": "test-secret"}
@@ -218,7 +215,6 @@ class TestCloudStorageWithMocks:
             assert call_kwargs["key"] == "test-key"
             assert call_kwargs["secret"] == "test-secret"
 
-    @pytest.mark.skip(reason="Mocked fsspec stream triggers DuckDB path before engine check")
     def test_duckdb_engine_not_supported(self, mock_fsspec_open):
         """Test that DuckDB engine raises error for cloud storage"""
         real_import = __import__
@@ -252,7 +248,6 @@ class TestCloudStorageWithMocks:
 
             os.unlink(temp_path)
 
-    @pytest.mark.skip(reason="Mocked fsspec stream type incompatible with iterable open flow")
     def test_cloud_uri_format_detection(self, mock_fsspec_open):
         """Test format detection works with cloud URIs"""
         real_import = __import__
@@ -262,6 +257,7 @@ class TestCloudStorageWithMocks:
         mock_context = MagicMock()
         mock_context.__enter__ = MagicMock(return_value=mock_file)
         mock_context.__exit__ = MagicMock(return_value=False)
+        mock_context.open = MagicMock(return_value=mock_file)
         mock_open = MagicMock(return_value=mock_context)
 
         def mock_import_csv(name, *args, **kwargs):
@@ -283,6 +279,7 @@ class TestCloudStorageWithMocks:
         mock_context = MagicMock()
         mock_context.__enter__ = MagicMock(return_value=mock_file)
         mock_context.__exit__ = MagicMock(return_value=False)
+        mock_context.open = MagicMock(return_value=mock_file)
         mock_open = MagicMock(return_value=mock_context)
 
         def mock_import_jsonl(name, *args, **kwargs):

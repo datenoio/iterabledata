@@ -15,6 +15,7 @@ import io
 import typing
 
 from ..base import BaseCodec
+from ._stream import get_underlying_fileobj, keep_original_fileobj
 from .profiles import resolve_profile
 
 try:
@@ -30,8 +31,9 @@ _READ_CHUNK = 64 * 1024
 class _SnappyStreamReader(io.RawIOBase):
     """Lazy file-like reader that decompresses framed snappy incrementally."""
 
-    def __init__(self, fileobj: typing.IO[bytes], initial: bytes = b""):
+    def __init__(self, fileobj: typing.IO[bytes], initial: bytes = b"", closefd: bool = True):
         self._fileobj = fileobj
+        self._closefd = closefd
         self._decompressor = snappy.StreamDecompressor()
         self._pending = initial
         self._buffer = bytearray()
@@ -60,7 +62,8 @@ class _SnappyStreamReader(io.RawIOBase):
     def close(self) -> None:
         if not self.closed:
             try:
-                self._fileobj.close()
+                if self._closefd:
+                    self._fileobj.close()
             finally:
                 super().close()
 
@@ -68,8 +71,9 @@ class _SnappyStreamReader(io.RawIOBase):
 class _SnappyStreamWriter(io.RawIOBase):
     """Lazy file-like writer that compresses to framed snappy incrementally."""
 
-    def __init__(self, fileobj: typing.IO[bytes]):
+    def __init__(self, fileobj: typing.IO[bytes], closefd: bool = True):
         self._fileobj = fileobj
+        self._closefd = closefd
         self._compressor = snappy.StreamCompressor()
 
     def writable(self) -> bool:
@@ -92,7 +96,8 @@ class _SnappyStreamWriter(io.RawIOBase):
         if not self.closed:
             try:
                 self.flush()
-                self._fileobj.close()
+                if self._closefd:
+                    self._fileobj.close()
             finally:
                 super().close()
 
@@ -100,11 +105,12 @@ class _SnappyStreamWriter(io.RawIOBase):
 class SnappyCodec(BaseCodec):
     def __init__(
         self,
-        filename: str,
+        filename: str | None = None,
         compression_level: int | None = None,
         mode: str = "r",
         open_it: bool = False,
         options: dict | None = None,
+        fileobj: typing.Any = None,
     ):
         """
         Snappy compression codec.
@@ -117,7 +123,8 @@ class SnappyCodec(BaseCodec):
         )
         self.profile = profile
         self.effective_settings = {"codec": "snappy", "profile": "fixed", "framing": "auto"}
-        super().__init__(filename, mode=mode, open_it=open_it, options=options)
+        keep_original_fileobj(self, fileobj)
+        super().__init__(filename, fileobj=fileobj, mode=mode, open_it=open_it, options=options)
 
     def open(self) -> typing.IO:
         if snappy is None:
@@ -125,24 +132,27 @@ class SnappyCodec(BaseCodec):
                 "python-snappy library is required for Snappy compression. Install it with: pip install python-snappy"
             )
 
+        provided = get_underlying_fileobj(self, object)
+        closefd = provided is None
         if "r" in self.mode:
-            base = open(self.filename, "rb")
+            base = open(self.filename, "rb") if provided is None else provided
             header = base.read(len(_FRAMED_MAGIC))
             if header == _FRAMED_MAGIC:
                 # Framed stream: decompress lazily in bounded memory.
-                self._fileobj = io.BufferedReader(_SnappyStreamReader(base, initial=header))
+                self._fileobj = io.BufferedReader(_SnappyStreamReader(base, initial=header, closefd=closefd))
                 self.effective_settings["framing"] = "framed-stream"
             else:
                 # Legacy raw snappy blob: no framing, so streaming is
                 # impossible. Fall back to a one-shot decompress.
                 compressed_data = header + base.read()
-                base.close()
+                if closefd:
+                    base.close()
                 decompressed = snappy.decompress(compressed_data) if compressed_data else b""
                 self._fileobj = io.BytesIO(decompressed)
                 self.effective_settings["framing"] = "legacy-raw-buffered"
         else:
-            base = open(self.filename, "wb")
-            self._fileobj = io.BufferedWriter(_SnappyStreamWriter(base))
+            base = open(self.filename, "wb") if provided is None else provided
+            self._fileobj = io.BufferedWriter(_SnappyStreamWriter(base, closefd=closefd))
         return self._fileobj
 
     def close(self):

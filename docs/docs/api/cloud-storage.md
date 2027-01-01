@@ -66,6 +66,14 @@ with open_iterable('s3://my-bucket/output/results.jsonl', mode='w') as dest:
     dest.write({'name': 'Bob', 'age': 25})
 ```
 
+The object is created when the iterable is closed, so always use `with` or call `close()`. If the
+upload fails, `close()` (and the end of the `with` block) raises the error of the storage backend.
+Closing also completes the upload when your own code raised an exception inside the `with` block:
+the object then holds the records written up to that point.
+
+`open_iterable()` closes the streams it opens for cloud URLs. A stream that you open yourself and
+pass in stays open.
+
 ## Authentication
 
 Cloud storage authentication uses standard methods for each provider, typically via environment variables or credentials files.
@@ -173,15 +181,26 @@ with open_iterable('s3://bucket/data.parquet') as source:
     pass
 ```
 
+Some formats need a path and do not accept cloud URLs: table formats (Delta Lake, Lance, Zarr,
+Iceberg, Hudi, Paimon, DuckLake), databases (SQLite, DuckDB) and, among others, Shapefile,
+GeoPackage, FlatGeobuf, DBF, MBOX, NumPy, HDF5, NetCDF, SAS, SPSS, Stata and Vortex files. `.xlsx`,
+`.xls` and `.ods` files cannot be read from cloud URLs either. Opening such a URL raises an error;
+when writing, no object is created and an existing one is not changed. Copy the file to a local
+path first.
+
 ## Compression Support
 
-All compression codecs work with cloud storage:
+These compression codecs work with cloud storage:
 
 - **GZIP**: `.gz` files
 - **BZIP2**: `.bz2` files
 - **ZStandard**: `.zst`, `.zstd` files
 - **LZ4**: `.lz4` files
-- And other supported codecs
+- **XZ**: `.xz`, `.lzma` files
+- **Brotli**: `.br` files
+- **Snappy**: `.snappy`, `.sz` files
+- **LZO**: `.lzo` files
+- **ZIP**: `.zip` files (reading only)
 
 ```python
 # Compressed files work transparently
@@ -245,10 +264,12 @@ except FileNotFoundError as e:
 ### Authentication Errors
 
 ```python
+from iterable.exceptions import ReadError
+
 try:
     with open_iterable('s3://bucket/data.csv') as source:
         pass
-except RuntimeError as e:
+except ReadError as e:
     if "Authentication failed" in str(e):
         print("Check your AWS credentials")
 ```
@@ -324,7 +345,8 @@ Cloud storage support is implemented using [fsspec](https://filesystem-spec.read
 
 - Detects cloud storage URIs automatically
 - Opens files via fsspec to get file-like objects
-- Passes these objects to existing format detection and codec logic
-- Maintains full compatibility with local file processing
+- Passes these objects to existing format detection and codec logic, as text for text formats
+- Opens an object for writing only after the format accepted the stream
+- Closes these objects together with the iterable
 
-This means all existing format detection, codec support, and processing logic works identically for cloud storage as for local files.
+Formats that read and write streams return the same records and write the same data for cloud URLs as for local files.

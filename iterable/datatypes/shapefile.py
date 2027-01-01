@@ -302,13 +302,13 @@ class ShapefileIterable(BaseFileIterable):
         super().reset()
         self.pos = 0
 
+        if self.filename is None:
+            raise ReadError(
+                "Shapefile requires a file path; stream and codec are not supported.",
+                filename=None,
+                error_code="RESOURCE_REQUIREMENT_NOT_MET",
+            )
         if self.mode == "r":
-            if self.filename is None:
-                raise ReadError(
-                    "Shapefile requires a file path; stream and codec are not supported.",
-                    filename=None,
-                    error_code="RESOURCE_REQUIREMENT_NOT_MET",
-                )
             target, member = self._reader_target()
             cpg_text = None if self.dbf_encoding else _read_cpg(self.filename, member)
             cpg = cpg_encoding(cpg_text) if cpg_text else None

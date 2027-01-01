@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 import zstandard as zstd
 
 from ..base import BaseCodec
@@ -11,7 +13,13 @@ from .profiles import profile_options, resolve_profile
 
 class ZSTDCodec(BaseCodec):
     def __init__(
-        self, filename: str, compression_level: int = 19, mode: str = "rb", open_it: bool = False, options: dict = None
+        self,
+        filename: str | None = None,
+        compression_level: int = 19,
+        mode: str = "rb",
+        open_it: bool = False,
+        options: dict = None,
+        fileobj: Any = None,
     ):
         if options is None:
             options = {}
@@ -25,7 +33,7 @@ class ZSTDCodec(BaseCodec):
         self.effective_settings = profile_options("zstd", self.profile, self.compression_level)
         rmode = "rb" if mode in ["r", "rb"] else "wb"
         self._base_file = None  # Store base file for proper cleanup
-        super().__init__(filename, mode=rmode, open_it=open_it, options=options)
+        super().__init__(filename, fileobj=fileobj, mode=rmode, open_it=open_it, options=options)
 
     def open(self) -> zstd.ZstdDecompressionReader:
         # If fileobj was provided (e.g., from cloud storage), use it
@@ -39,11 +47,11 @@ class ZSTDCodec(BaseCodec):
             if "r" in self.mode or "rb" in self.mode:
                 # Reading: create decompression reader
                 dctx = zstd.ZstdDecompressor()
-                self._fileobj = dctx.stream_reader(underlying)
+                self._fileobj = dctx.stream_reader(underlying, closefd=False)
             else:
                 # Writing: create compression writer
                 cctx = zstd.ZstdCompressor(level=self.compression_level)
-                self._fileobj = cctx.stream_writer(underlying)
+                self._fileobj = cctx.stream_writer(underlying, closefd=False)
         elif self.filename is not None:
             # Open from filename as usual
             # zstd.open() doesn't support compression level, so we need to handle it manually
