@@ -252,22 +252,20 @@ class TestConvert:
         assert output_file.exists()
         assert not temp_file.exists()
 
-    def test_convert_atomic_write_cleanup_on_error(self, tmp_path):
-        """Test that temp file is cleaned up on error"""
+    def test_convert_atomic_write_leaves_existing_temp_file_alone(self, tmp_path):
+        """A conversion cleans up its own staging without touching other files."""
         test_file = tmp_path / "test.csv"
         test_file.write_text("id,name\n1,test1\n")
         output_file = tmp_path / "output.jsonl"
         temp_file = tmp_path / "output.jsonl.tmp"
 
-        # Create a temp file manually to simulate partial write
         temp_file.write_text("partial")
 
-        # Convert with atomic=True (should clean up existing temp file)
         convert(fromfile=str(test_file), tofile=str(output_file), atomic=True)
 
-        # Verify final file exists and temp is gone
         assert output_file.exists()
-        assert not temp_file.exists()
+        assert temp_file.read_text() == "partial"
+        assert set(tmp_path.iterdir()) == {test_file, output_file, temp_file}
 
 
 class TestBulkConvert:

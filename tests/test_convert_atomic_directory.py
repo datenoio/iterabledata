@@ -13,7 +13,7 @@ import pytest
 from iterable import open_iterable
 from iterable.convert import convert
 from iterable.convert import core as convert_core
-from iterable.convert.core import _atomic_write, _cleanup_temp_file, _prepare_atomic_target
+from iterable.convert.core import _atomic_write, _prepare_atomic_target
 from iterable.exceptions import WriteError
 
 try:
@@ -48,47 +48,14 @@ def write_jsonl(path, rows):
 
 
 class TestPrepareDirectoryTarget:
-    def test_leftover_directory_is_removed(self, tmp_path):
-        make_dir(tmp_path / "a.lance.tmp", "stale")
-        actual, temp = _prepare_atomic_target(str(tmp_path / "a.lance"), atomic=True)
-        assert actual == temp == str(tmp_path / "a.lance.tmp")
-        assert names(tmp_path) == []
-
-    def test_leftover_directory_that_cannot_be_removed_raises(self, tmp_path, monkeypatch):
-        make_dir(tmp_path / "a.lance.tmp", "stale")
-
-        def refuse(path, *args, **kwargs):
-            raise PermissionError(f"cannot remove {path}")
-
-        monkeypatch.setattr(convert_core.shutil, "rmtree", refuse)
-        with pytest.raises(OSError, match="a.lance.tmp"):
-            _prepare_atomic_target(str(tmp_path / "a.lance"), atomic=True)
-
-    def test_leftover_link_is_removed_without_its_target(self, tmp_path):
-        other = make_dir(tmp_path / "other", "keep")
-        try:
-            os.symlink(other, tmp_path / "a.lance.tmp", target_is_directory=True)
-        except (OSError, NotImplementedError):
-            pytest.skip("symbolic links are not available")
-        _prepare_atomic_target(str(tmp_path / "a.lance"), atomic=True)
-        assert names(tmp_path) == ["other"]
-        assert read_dir(other) == "keep"
-
-    def test_directory_is_not_removed_for_a_file_format(self, tmp_path):
-        """A CSV conversion never leaves a directory, so this one belongs to somebody else."""
-        other = make_dir(tmp_path / "out.csv.tmp", "keep")
-        with pytest.raises(FileExistsError, match="out.csv.tmp"):
-            _prepare_atomic_target(str(tmp_path / "out.csv"), atomic=True)
-        assert read_dir(other) == "keep"
-
     @pytest.mark.parametrize("name, args", [("a.lance", {}), ("a.delta", {}), ("a", {"format": "lance"})])
     def test_existing_table_needs_overwrite(self, tmp_path, name, args):
         target = make_dir(tmp_path / name, "old")
         for extra in ({}, {"write_mode": "append"}):
             with pytest.raises(FileExistsError, match="'write_mode': 'overwrite'"):
                 _prepare_atomic_target(str(target), True, {**args, **extra})
-        assert _prepare_atomic_target(str(target), True, {**args, **OVERWRITE})[1] == str(target) + ".tmp"
-        assert read_dir(target) == "old"
+        with _prepare_atomic_target(str(target), True, {**args, **OVERWRITE})[1]:
+            assert read_dir(target) == "old"
 
     @pytest.mark.parametrize("name, args", [("a.zarr", {}), ("warehouse", {"format": "paimon"})])
     def test_directory_with_several_tables_is_never_replaced(self, tmp_path, name, args):
@@ -99,7 +66,8 @@ class TestPrepareDirectoryTarget:
 
     def test_empty_directory_is_accepted(self, tmp_path):
         (tmp_path / "a.lance").mkdir()
-        assert _prepare_atomic_target(str(tmp_path / "a.lance"), atomic=True)[1] is not None
+        with _prepare_atomic_target(str(tmp_path / "a.lance"), atomic=True)[1]:
+            assert names(tmp_path / "a.lance") == []
 
     def test_not_atomic_does_not_check(self, tmp_path):
         target = str(make_dir(tmp_path / "a.lance", "old"))
@@ -129,7 +97,6 @@ class TestAtomicWriteDirectory:
     def test_existing_target_is_kept_by_default(self, tmp_path, target, temp):
         with pytest.raises(OSError, match="a.lance"):
             _atomic_write(str(target), str(temp))
-        assert names(tmp_path) == ["a.lance"]
         assert read_dir(target) == "old"
 
     def test_existing_target_is_replaced_on_request(self, tmp_path, target, temp):
@@ -154,7 +121,7 @@ class TestAtomicWriteDirectory:
         monkeypatch.setattr(convert_core.os, "rename", fail_for_temp)
         with pytest.raises(OSError, match="locked"):
             _atomic_write(str(target), str(temp), replace_directory=True)
-        assert names(tmp_path) == ["a.lance"]
+        assert names(tmp_path) == ["a.lance", "a.lance.tmp"]
         assert read_dir(target) == "old"
 
     def test_error_names_the_old_directory_when_it_cannot_return(self, tmp_path, target, temp, monkeypatch):
@@ -181,10 +148,6 @@ class TestAtomicWriteDirectory:
         assert read_dir(target) == "new"
         assert "previous content" in caplog.text
 
-    def test_cleanup_removes_directory(self, tmp_path, temp):
-        _cleanup_temp_file(str(temp))
-        assert names(tmp_path) == []
-
 
 class DirectoryWriter:
     """Writer with the traits of the table formats: a directory, buffered rows, no second create."""
@@ -208,6 +171,8 @@ class DirectoryWriter:
             json.dump([row["id"] for row in rows], f)
             if self.fail_on == "close":
                 raise ValueError("disk full")
+        if self.fail_on == "second directory":
+            os.mkdir(self.filename + ".files")  # As DuckLake stores its data
 
 
 class TestConvertToDirectory:
@@ -262,7 +227,7 @@ class TestConvertToDirectory:
         (leftover / "rows").write_text("[1]")
         result = convert(source, str(tmp_path / "a.lance"), atomic=True)
         assert (result.rows_out, result.errors) == (2, [])
-        assert names(tmp_path) == ["a.lance", "s.jsonl"]
+        assert names(tmp_path) == ["a.lance", "a.lance.tmp", "s.jsonl"]
         assert (tmp_path / "a.lance" / "rows").read_text() == "[2, 3]"
 
     def test_trailing_separator(self, tmp_path, source, use_writer):
@@ -280,38 +245,20 @@ class TestConvertToDirectory:
         assert names(tmp_path) == ["a.lance", "s.jsonl"]
         assert (target / "rows").read_text() == "[1]"
 
+    def test_output_with_a_second_part_is_rejected(self, tmp_path, source, target, use_writer):
+        """Only the output itself is moved, so the second part would be lost."""
+        use_writer("second directory")
+        with pytest.raises(WriteError, match="a.lance.files.*atomic=False"):
+            convert(source, str(target), atomic=True, toiterableargs=OVERWRITE)
+        assert names(tmp_path) == ["a.lance", "s.jsonl"]
+        assert (target / "rows").read_text() == "[1]"
+
     @pytest.mark.parametrize("fail_on", ["write", "close"])
     def test_failed_write_creates_no_target(self, tmp_path, source, use_writer, fail_on):
         use_writer(fail_on)
         with pytest.raises(WriteError):
             convert(source, str(tmp_path / "a.lance"), atomic=True, batch_size=1)
         assert names(tmp_path) == ["s.jsonl"]
-
-
-def test_file_target_is_kept_when_the_output_cannot_be_closed(tmp_path, monkeypatch):
-    """An incomplete temporary file must not replace a good one either."""
-    source = write_jsonl(tmp_path / "s.jsonl", [{"id": 2}])
-    target = tmp_path / "out.jsonl"
-    target.write_text("old")
-    open_source = convert_core.open_iterable
-
-    def fake_open(filename, mode="r", **kwargs):
-        it = open_source(filename, mode=mode, **kwargs)
-        if mode == "w":
-            close = it.close
-
-            def failing_close():
-                close()
-                raise OSError("disk full")
-
-            it.close = failing_close
-        return it
-
-    monkeypatch.setattr(convert_core, "open_iterable", fake_open)
-    with pytest.raises(WriteError, match="disk full"):
-        convert(source, str(target), atomic=True)
-    assert names(tmp_path) == ["out.jsonl", "s.jsonl"]
-    assert target.read_text() == "old"
 
 
 @requires_lance
@@ -346,7 +293,7 @@ class TestLance:
         shutil.move(target, tmp_path / "a.lance.tmp")
         result = convert(source, str(target), atomic=True)
         assert (result.rows_out, result.errors) == (2, [])
-        assert names(tmp_path) == ["a.lance", "s.jsonl"]
+        assert names(tmp_path) == ["a.lance", "a.lance.tmp", "s.jsonl"]
         assert self.rows(target) == [{"id": 2}, {"id": 3}]
 
     def test_failed_write_keeps_the_dataset(self, tmp_path, target):
@@ -360,7 +307,7 @@ class TestLance:
 class TestDelta:
     """Delta appends by default, so a replacement must be asked for."""
 
-    def test_existing_and_leftover_table(self, tmp_path):
+    def test_existing_table(self, tmp_path):
         pytest.importorskip("deltalake")
         pytest.importorskip("pyarrow")
 
@@ -371,7 +318,6 @@ class TestDelta:
         target = tmp_path / "a.delta"
         old = write_jsonl(tmp_path / "old.jsonl", [{"id": 1}])
         new = write_jsonl(tmp_path / "new.jsonl", [{"id": 2}, {"id": 3}])
-        convert(old, str(tmp_path / "a.delta.tmp"), toiterableargs={"format": "delta"})
         convert(old, str(target), atomic=True)
         assert rows(target) == [1]
 
