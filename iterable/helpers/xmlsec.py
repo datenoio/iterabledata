@@ -6,21 +6,28 @@ or trigger network access during parsing. lxml is imported lazily because XML
 support is an optional dependency.
 
 Parsing uses lxml's recovery mode by default, so a document with small mistakes
-(an unescaped ``&``, an unknown entity, text after the root element) still gives
-its records. In this mode lxml also accepts a document that breaks off, for
-example after an interrupted download, and closes the open elements itself. The
-helpers raise :class:`XMLBreakError` in that case, because the rest of the
-records would be lost without notice.
+(a wrong end tag, text after the root element) still gives its records. In this
+mode lxml also accepts a document that breaks off, for example after an interrupted
+download, and closes the open elements itself. The helpers raise
+:class:`XMLBreakError` in that case, because the rest of the records would be lost
+without notice.
 
-An unknown entity such as ``&nbsp;`` is a fatal mistake only in a document without an
-external document type. libxml2 then goes on, but leaves out every later ``&amp;``,
-``&lt;`` and so on, in the following records too. In recovery mode the helpers therefore
-name an external document type, which is never loaded.
+After the first fatal mistake libxml2 goes on, but leaves out every later ``&amp;``, ``&lt;``
+and so on, in the following records too. In recovery mode the helpers therefore change the
+data before the parser gets it:
+
+- They name an external document type, which is never loaded. Without one, an unknown entity
+  such as ``&nbsp;`` is a fatal mistake.
+- They escape an ``&`` that does not start a reference, which is always a fatal mistake, and the
+  ``&`` of an unknown entity in an attribute, which libxml2 leaves out.
 """
 
 from __future__ import annotations
 
+import codecs
 import re
+from array import array
+from bisect import bisect_left, bisect_right
 from collections.abc import Iterator
 from typing import Any
 
@@ -39,6 +46,30 @@ _PROLOG = re.compile(
     re.DOTALL,
 )
 
+# What is added after an "&" to escape it. The parser would leave out "&amp;" after another mistake.
+_ESCAPE = "#38;"
+# The longest name that libxml2 accepts. A longer one without a ";" is not read to its end.
+_MAX_NAME = 50000
+# Every "&" except those of the predefined entities and of most character references, and the start of
+# the parts of a document in which it has no meaning. In the document type also what is needed to find
+# its end.
+_AMPERSAND = re.compile(
+    r"&(?!(?:amp|lt|gt|quot|apos|#0*(?:[1-9][0-9]{2,3}|3[2-9]|[4-9][0-9])"
+    r"|#x0*(?:[1-9a-fA-F][0-9a-fA-F]{2}|[2-9a-fA-F][0-9a-fA-F]));)"
+)
+_MARKUP = re.compile(rf"<(?:!(?:--|\[CDATA\[|DOCTYPE)|\?)|{_AMPERSAND.pattern}")
+_DOCTYPE_MARKUP = re.compile(r"<!--|<\?|[\"'\[\]>]")
+_MARKUP_END = {"<!--": "-->", "<![CDATA[": "]]>", "<?": "?>", '"': '"', "'": "'"}
+# Start of such a part, cut at the end of the data.
+_CUT_MARKUP = re.compile(r"<(?:!(?:-|\[[CDAT]*|D[OCTYP]*)?)?\Z")
+_REFERENCE = re.compile(
+    r"&(?:#0*(?P<decimal>[0-9]{1,7})|#x0*(?P<hexadecimal>[0-9a-fA-F]{1,6})"
+    r"|(?P<name>[A-Za-z_:\x80-\U0010ffff][-.:0-9A-Za-z_\x80-\U0010ffff]*));"
+)
+_CUT_REFERENCE = re.compile(r"&#?[-.:0-9A-Za-z_\x80-\U0010ffff]*\Z")
+# Characters that XML does not allow, also not as a number.
+_NOT_XML = re.compile(r"[^\t\n\r -\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
+
 
 class XMLBreakError(ValueError):
     """An XML document that breaks off before the end of its root element.
@@ -53,6 +84,21 @@ class XMLBreakError(ValueError):
         super().__init__(message)
         self.root = root
         self.open_elements = open_elements or []
+
+
+def _markup_codec(data: bytes) -> str | None:
+    """Codec that makes the markup at the start of a document readable.
+
+    Returns:
+        The codec; it gives the right text for UTF-16 only. None for UTF-32, which is left as it is.
+    """
+    if data.startswith((b"<\0\0\0", b"\0\0\0<", b"\xff\xfe\0\0", b"\0\0\xfe\xff")):
+        return None
+    if data.startswith((b"\xff\xfe", b"<\0")):
+        return "utf-16-le"
+    if data.startswith((b"\xfe\xff", b"\0<")):
+        return "utf-16-be"
+    return "latin-1"
 
 
 def _name_external_dtd(text: str) -> tuple[str, int, int] | None:
@@ -106,16 +152,15 @@ class _PrologReader:
 
     def _change(self, data: Any) -> Any:
         """The start of the document with an external document type; None if more data is needed."""
-        text, encoding, cut = data, None, None
+        text: Any = data
+        encoding, cut = None, None
         if not isinstance(data, str):
             if len(data) < 4:
                 # Can be a part of a byte order mark.
                 return None
-            encoding = "latin-1"
-            if data.startswith((b"\xff\xfe", b"<\0")):
-                encoding = "utf-16-le"
-            elif data.startswith((b"\xfe\xff", b"\0<")):
-                encoding = "utf-16-be"
+            encoding = _markup_codec(data)
+            if encoding is None:
+                return data
             cut = len(data) - len(data) % 2
             text = data[:cut].decode(encoding, "surrogatepass")
         changed = _name_external_dtd(text)
@@ -130,6 +175,208 @@ class _PrologReader:
         """Column in the source for a position that lxml reports."""
         added_line, added_column, length = self._added
         return column - length if line == added_line and column >= added_column + length else column
+
+
+def _tag_state(state: str | None, text: str, start: int, end: int) -> str | None:
+    """Where the position ``end`` of a document is, if ``state`` is where ``start`` is.
+
+    Returns:
+        None in a text, a quotation mark in the value of an attribute, "" elsewhere in a tag.
+    """
+    tag = text.rfind("<", start, end)
+    if tag >= 0:
+        # It is not allowed in the value of an attribute, so it starts a tag.
+        state, start = "", tag + 1
+    while state is not None:
+        match = re.compile(state or "[\"'>]").search(text, start, end)
+        if match is None:
+            break
+        start = match.end()
+        state = "" if state else {">": None}.get(match[0], match[0])
+    return state
+
+
+def _internal_entities(document: Any) -> set[str]:
+    """Entities of a document type that can stand in an attribute."""
+    from lxml import etree
+
+    try:
+        dtd = etree.fromstring(document, hardened_xml_parser()).getroottree().docinfo.internalDTD
+        # An external entity has no content, and a "<" is a fatal mistake in an attribute.
+        return {e.name for e in dtd.iterentities() if e.orig is not None and "<" not in e.content}
+    except (etree.XMLSyntaxError, AttributeError):
+        # Not a document type that the parser can read.
+        return set()
+
+
+class _ReferenceReader:
+    """File-like source for lxml that escapes every "&" the parser would leave out.
+
+    See the module description. Comments, CDATA sections, processing instructions and the document
+    type stay as they are. So does the whole document in an encoding in which the byte of an "&"
+    can be a part of another character.
+    """
+
+    def __init__(self, source: _PrologReader):
+        self._source = source
+        self._started = False
+        # Functions between the data and a text. Without them the data stays as it is.
+        self._decoder: Any = None
+        self._encode: Any = None
+        # Encoding of a text that has one character for each byte.
+        self._encoding: str | None = None
+        # The end of the data that was read, if it is cut in a reference or in "<!--" and so on.
+        self._held = ""
+        # What ends the comment, CDATA section and so on that the text is in.
+        self._until = ""
+        self._tag: str | None = None
+        # None before the document type, 1 in it, 2 in its internal part "[...]", 0 after it.
+        self._doctype_level: int | None = None
+        # XML declaration and document type, and the entities defined there.
+        self._prolog = ""
+        self._entities: set[str] | None = None
+        # Position after the returned text, and the positions in it where ``_ESCAPE`` was added.
+        self._line = 1
+        self._column = 1
+        self._added_lines = array("Q")
+        self._added_columns = array("Q")
+
+    def read(self, size: int = -1) -> Any:
+        while True:
+            data = self._source.read(size)
+            if data and not self._started:
+                self._started = True
+                self._find_encoding(data)
+            if self._encode is None:
+                return data
+            text = self._decoder.decode(data) if self._decoder else data
+            changed = self._encode(self._escape(text, final=not data))
+            if not data:
+                if self._decoder:
+                    # A part of a character at the end of the document.
+                    changed += self._decoder.getstate()[0]
+                    self._decoder.reset()
+                return changed
+            if changed:
+                return changed
+
+    def _find_encoding(self, data: Any) -> None:
+        if isinstance(data, str):
+            self._encode = str
+            return
+        codec = _markup_codec(data)
+        if codec is None:
+            return
+        match = _PROLOG.match(data[:1000].decode(codec, "ignore"))
+        assert match is not None  # every part of the pattern is optional
+        if codec == "latin-1":
+            declared = re.search(r"\sencoding\s*=\s*[\"']([^\"']+)", match["declaration"])
+            self._encoding = declared[1] if declared else "utf-8"
+            if re.search("2022|hz", self._encoding, re.IGNORECASE):
+                return
+            try:
+                self._encoding = codecs.lookup(self._encoding).name
+            except LookupError:
+                self._encoding = codec
+        self._prolog = match["declaration"]
+        self._decoder = codecs.getincrementaldecoder(codec)("surrogatepass")
+        self._encode = lambda text: text.encode(codec, "surrogatepass")
+
+    def _escape(self, text: str, final: bool) -> str:
+        """The next part of the document with each "&" escaped that the parser would leave out."""
+        text = self._held + text
+        # Looking for one character first is much faster.
+        has_markup = ("!" in text and "<!" in text) or ("?" in text and "<?" in text)
+        pattern = _MARKUP if has_markup else _AMPERSAND
+        parts = []
+        # Up to where the text is in ``parts``, was searched, and ``self._tag`` is right.
+        done = position = known = 0
+        doctype_start = 0
+        end = len(text)
+        while True:
+            if self._until:
+                found = text.find(self._until, position)
+                if found < 0:
+                    if not final:
+                        end = max(position, end - len(self._until) + 1)
+                    break
+                position = known = found + len(self._until)
+                self._until = ""
+            match = (_DOCTYPE_MARKUP if self._doctype_level else pattern).search(text, position)
+            if match is None:
+                cut = _CUT_MARKUP.search(text, max(position, end - 8))
+                if cut and not final:
+                    end = cut.start()
+                break
+            markup = match[0]
+            start, position = match.span()
+            if markup in _MARKUP_END:
+                self._until = _MARKUP_END[markup]
+                self._tag = None
+            elif markup == "&":
+                if not final and end - start <= _MAX_NAME and _CUT_REFERENCE.match(text, start):
+                    end = start
+                    break
+                self._tag = _tag_state(self._tag, text, known, start)
+                known = start
+                if not self._is_reference(_REFERENCE.match(text, start)):
+                    parts += [text[done:position], _ESCAPE]
+                    self._move(text[done:position])
+                    self._added_lines.append(self._line)
+                    self._added_columns.append(self._column)
+                    self._column += len(_ESCAPE)
+                    done = position
+            elif markup == "<!DOCTYPE":
+                if self._doctype_level is None:
+                    self._doctype_level, doctype_start = 1, start
+            elif markup in "[]":
+                self._doctype_level = 2 if markup == "[" else 1
+            elif self._doctype_level == 1:
+                # The ">" at the end of the document type.
+                self._doctype_level, known = 0, position
+                self._prolog += text[doctype_start:position]
+        if self._doctype_level:
+            self._prolog += text[doctype_start:end]
+        elif not self._until:
+            self._tag = _tag_state(self._tag, text, known, end)
+        self._move(text[done:end])
+        self._held = text[end:]
+        return "".join([*parts, text[done:end]])
+
+    def _is_reference(self, match: re.Match[str] | None) -> bool:
+        """Whether the parser can read a reference at the current position."""
+        if match is None:
+            return False
+        name, decimal = match["name"], match["decimal"]
+        if name is None:
+            number = int(decimal) if decimal else int(match["hexadecimal"], 16)
+            return number <= 0x10FFFF and _NOT_XML.match(chr(number)) is None
+        if self._tag is None and name.isascii():
+            # An unknown entity in a text is read as it is written. So is an escaped "&", which is why
+            # names that may have characters that XML does not allow there are escaped if unknown.
+            return True
+        if self._entities is None:
+            self._entities = _internal_entities(self._encode(self._prolog + "<_/>"))
+        return (name.encode("latin-1").decode(self._encoding, "replace") if self._encoding else name) in self._entities
+
+    def _move(self, text: str) -> None:
+        """Move the position past ``text``."""
+        newlines = text.count("\n")
+        if newlines:
+            self._line += newlines
+            self._column = 1
+            text = text[text.rfind("\n") + 1 :]
+        if self._encoding == "utf-8" and not text.isascii():
+            # The parser counts characters: without the bytes that continue one.
+            self._column += len(text.encode("latin-1").translate(None, bytes(range(0x80, 0xC0))))
+        else:
+            self._column += len(text)
+
+    def source_column(self, line: int, column: int) -> int:
+        """Column in the source for a position that lxml reports."""
+        first, last = bisect_left(self._added_lines, line), bisect_right(self._added_lines, line)
+        added = bisect_right(self._added_columns, column - len(_ESCAPE), first, last) - first
+        return self._source.source_column(line, column - added * len(_ESCAPE))
 
 
 class _TailReader:
@@ -208,14 +455,14 @@ def _open_elements(root: Any, tags: list[str]) -> list[Any]:
     return branch
 
 
-def _break_message(root: Any, errors: list[Any], prolog: _PrologReader) -> str:
+def _break_message(root: Any, errors: list[Any], source: _ReferenceReader) -> str:
     """Describe where a document breaks off."""
     message = f"the XML document is truncated or damaged: <{_qualified_name(root)}> is not closed"
     # libxml2 before 2.14 also reports "Extra content at the end" here, which is misleading.
     own = [e for e in errors if e.type_name != "ERR_DOCUMENT_END"] or errors
     if own:
         last = own[-1]
-        column = prolog.source_column(last.line, last.column)
+        column = source.source_column(last.line, last.column)
         message += f" (last error: {last.message}, line {last.line}, column {column})"
     return message
 
@@ -261,8 +508,8 @@ def safe_parse(source: Any, recover: bool = True) -> Any:
 def _parse_stream(etree: Any, source: Any, parser: Any, recover: bool) -> Any:
     if not recover:
         return etree.parse(source, parser=parser)
-    prolog = _PrologReader(source)
-    reader = _TailReader(prolog)
+    references = _ReferenceReader(_PrologReader(source))
+    reader = _TailReader(references)
     tree = etree.parse(reader, parser=parser)
     root = tree.getroot()
     if root is None:
@@ -273,7 +520,7 @@ def _parse_stream(etree: Any, source: Any, parser: Any, recover: bool) -> Any:
     tags = _tail_tags(reader.tail, root)
     if _is_complete(root, errors, tags):
         return tree
-    raise XMLBreakError(_break_message(root, errors, prolog), root=root, open_elements=_open_elements(root, tags))
+    raise XMLBreakError(_break_message(root, errors, references), root=root, open_elements=_open_elements(root, tags))
 
 
 def safe_iterparse(source: Any, events: tuple[str, ...] | None = None, recover: bool = True) -> Any:
@@ -312,15 +559,15 @@ def _checked_events(etree: Any, source: Any, kwargs: dict[str, Any]) -> Iterator
         with open(source, "rb") as f:
             yield from _checked_events(etree, f, kwargs)
         return
-    prolog = _PrologReader(source)
-    reader = _TailReader(prolog)
+    references = _ReferenceReader(_PrologReader(source))
+    reader = _TailReader(references)
     context = etree.iterparse(reader, **kwargs)
     item: Any = None
     late: list[Any] = []
     for item in context:
         if reader.exhausted:
-            # Elements that no tag has closed, and those that the parser has held back: after
-            # an unescaped "&" it waits for a ";" before it goes on.
+            # Elements that no tag has closed, and those that the parser has held back: after an
+            # unescaped "&" that _ReferenceReader did not change it waits for a ";".
             late = [item, *context]
             break
         yield item
@@ -344,7 +591,7 @@ def _checked_events(etree: Any, source: Any, kwargs: dict[str, Any]) -> Iterator
         # Some elements were held back, so the last ones can be complete.
         open_elements = _open_elements(root, tags)
     yield from [(event, elem) for event, elem in late if elem not in open_elements]
-    raise XMLBreakError(_break_message(root, errors, prolog), root=root)
+    raise XMLBreakError(_break_message(root, errors, references), root=root)
 
 
 def parse_for_reader(reader: Any, source: Any, empty_ok: bool = False) -> tuple[Any, list[Any]]:

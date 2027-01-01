@@ -299,8 +299,7 @@ class TestHelpers:
             expected = data[:size].count(b"</i>")
             count, error = stream_count(data[:size])
             assert error is not None, data[:size]
-            if name != "unescaped ampersand":
-                assert count == expected, data[:size]
+            assert count == expected, data[:size]
             count, error = document_count(data[:size])
             assert error is not None, data[:size]
             assert count == expected, data[:size]
