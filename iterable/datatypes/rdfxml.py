@@ -161,6 +161,7 @@ class RDFXMLIterable(BaseFileIterable):
     def reset(self):
         """Reset iterable"""
         super().reset()
+        self._root_open = False
         self.reader = safe_iterparse(self.fobj)
         self.pos = 0
 
@@ -244,25 +245,29 @@ class RDFXMLIterable(BaseFileIterable):
                     if triple.get("object_language"):
                         child.set("{http://www.w3.org/XML/1998/namespace}lang", triple["object_language"])
 
-            # Write XML
-            xml_str = ET.tostring(desc, encoding="unicode")
-            self.fobj.write(xml_str.encode("utf-8"))
-            self.fobj.write(b"\n")
         else:
             # Write as regular XML
-            import xml.etree.ElementTree as ET
-
-            root = ET.Element("rdf:RDF", {"xmlns:rdf": "http://www.w3.org/1999/02/22-rdf-syntax-ns#"})
-            desc = ET.SubElement(root, "rdf:Description")
+            desc = ET.Element("rdf:Description")
             for key, value in record.items():
                 if key not in ["subject", "subject_type", "triples"]:
                     child = ET.SubElement(desc, key)
                     child.text = str(value)
-            xml_str = ET.tostring(root, encoding="unicode")
-            self.fobj.write(xml_str.encode("utf-8"))
-            self.fobj.write(b"\n")
+
+        # An XML document has one root, so all records go into one rdf:RDF element.
+        if not self._root_open:
+            self.fobj.write(b'<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">\n')
+            self._root_open = True
+        self.fobj.write(ET.tostring(desc, encoding="unicode").encode("utf-8"))
+        self.fobj.write(b"\n")
 
     def write_bulk(self, records: list[Row]) -> None:
         """Write bulk RDF/XML records"""
         for record in records:
             self.write(record)
+
+    def close(self) -> None:
+        """Close the root element and the file"""
+        if self._root_open and self.fobj is not None:
+            self._root_open = False
+            self.fobj.write(b"</rdf:RDF>\n")
+        super().close()

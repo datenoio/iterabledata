@@ -5,7 +5,7 @@ import typing
 
 try:
     import lance
-    import pyarrow
+    import pyarrow  # noqa: F401
 
     HAS_LANCE = True
 except ImportError:
@@ -16,6 +16,7 @@ from typing import Any
 from ..base import BaseCodec, BaseFileIterable
 from ..convert.batch import BatchSelection, chunk_rows, resolve_row_window, select_rows, to_sql_filter
 from ..exceptions import ReadError
+from ..helpers.columns import records_to_table
 from ..types import Row
 
 DEFAULT_BATCH_SIZE = 1024
@@ -50,6 +51,7 @@ class LanceIterable(BaseFileIterable):
 
     datamode = "binary"
     supports_native_batch = False
+    infers_columns_from_first_batch = True
 
     def __init__(
         self,
@@ -99,6 +101,7 @@ class LanceIterable(BaseFileIterable):
         self.pos = 0
         self.dataset = None
         self.iterator = None
+        self._write_schema = None
         if self.filename is None:
             raise ReadError(
                 "Lance requires a dataset path; stream and codec are not supported.",
@@ -144,7 +147,10 @@ class LanceIterable(BaseFileIterable):
     def flush(self):
         """Flush all data"""
         if len(self.__buffer) > 0 and self.mode == "w":
-            table = pyarrow.Table.from_pylist(self.__buffer)
+            # Take the rows first: a batch that cannot be converted must not fail the next one.
+            records, self.__buffer = self.__buffer, []
+            table = records_to_table(records, self._write_schema, self.extra_fields, self.filename)
+            self._write_schema = table.schema
             dataset_path = self.dataset_path
             if not self.is_data_written:
                 # Create new dataset
@@ -154,7 +160,6 @@ class LanceIterable(BaseFileIterable):
                 # Append to existing dataset
                 dataset = lance.dataset(dataset_path)
                 dataset.insert(table)
-            self.__buffer = []
 
     def close(self):
         """Close iterable"""

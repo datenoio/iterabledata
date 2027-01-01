@@ -27,7 +27,8 @@ class TOMLIterable(BaseFileIterable):
     """TOML documents reader/writer.
 
     Memory behavior: the whole file is parsed and materialized in memory on
-    open; this format does not stream records incrementally.
+    open, and written records are kept until ``close()``; this format does not
+    stream records incrementally.
     """
 
     def __init__(
@@ -51,6 +52,7 @@ class TOMLIterable(BaseFileIterable):
         """Reset iterable"""
         super().reset()
         self.pos = 0
+        self._tables: dict[str, list[dict]] = {}
         if self.mode == "r":
             data_str = self.fobj.read()
             if HAS_TOMLI:
@@ -138,9 +140,9 @@ class TOMLIterable(BaseFileIterable):
         TOML has no top-level array, so records are written as arrays of
         tables (``[[table]]`` blocks). The ``_table`` key that ``read()``
         attaches selects the table name; records without it are written under
-        ``item``, matching the reader's array-of-tables convention. Repeated
-        ``[[table]]`` blocks across multiple calls legally append to the same
-        array, so incremental writes stay valid TOML.
+        ``item``, matching the reader's array-of-tables convention. The document
+        is written by ``close()``: short tables are formatted as one inline
+        array, and a key may not be repeated by a later call.
         """
         # Apply validation hooks if configured
         if self._validation_hooks:
@@ -151,13 +153,16 @@ class TOMLIterable(BaseFileIterable):
                     validated_records.append(validated)
             records = validated_records
 
-        grouped: dict[str, list[dict]] = {}
         for record in records:
             item = dict(record)
             table = str(item.pop("_table", "item"))
-            grouped.setdefault(table, []).append(item)
-        if HAS_TOMLI:
-            toml_str = tomli_w.dumps(grouped)
-        else:
-            toml_str = toml.dumps(grouped)
-        self.fobj.write(toml_str)
+            self._tables.setdefault(table, []).append(item)
+
+    def close(self) -> None:
+        """Write the collected tables and close the file"""
+        tables, self._tables = self._tables, {}
+        try:
+            if tables and self.fobj is not None:
+                self.fobj.write(tomli_w.dumps(tables) if HAS_TOMLI else toml.dumps(tables))
+        finally:
+            super().close()

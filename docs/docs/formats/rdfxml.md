@@ -23,7 +23,7 @@ The RDF/XML implementation:
 ### Writing
 
 Writing support:
-- Writes RDF `Description` elements (simplified RDF/XML)
+- Writes RDF `Description` elements (simplified RDF/XML) in one `rdf:RDF` root, completed when the file is closed
 - Triple-oriented records use `subject` plus a `triples` list
 
 ### Key Features

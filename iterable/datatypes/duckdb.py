@@ -3,11 +3,13 @@ from __future__ import annotations
 import os
 import re
 import typing
+from collections.abc import Iterable
 from typing import Any
 
 import duckdb
 
 from ..base import BaseCodec, BaseFileIterable
+from ..helpers.columns import union_keys
 from ..types import Row
 
 
@@ -28,6 +30,30 @@ def _default_table_name(filename: str | None) -> str:
     if sanitized[0].isdigit():
         sanitized = "_" + sanitized
     return sanitized
+
+
+def _wider_type(known: str | None, kind: str | None) -> str | None:
+    """Return a column type that holds the values of both types (``None``: only nulls so far)."""
+    if known is None or kind is None or known == kind:
+        return known or kind
+    return "DOUBLE" if {known, kind} == {"BIGINT", "DOUBLE"} else "VARCHAR"
+
+
+def _column_type(values: Iterable[Any]) -> str | None:
+    """Return the DuckDB type for a column, or ``None`` when all values are null."""
+    kind = None
+    for value_type in {type(value) for value in values if value is not None}:
+        # bool is a subclass of int, so check it first
+        if issubclass(value_type, bool):
+            name = "BOOLEAN"
+        elif issubclass(value_type, int):
+            name = "BIGINT"
+        elif issubclass(value_type, float):
+            name = "DOUBLE"
+        else:
+            name = "VARCHAR"
+        kind = _wider_type(kind, name)
+    return kind
 
 
 class DuckDBDatabaseIterable(BaseFileIterable):
@@ -214,58 +240,41 @@ class DuckDBDatabaseIterable(BaseFileIterable):
 
     def write(self, record: Row) -> None:
         """Write single DuckDB record"""
-        # Apply validation hooks if configured
-        if self._validation_hooks:
-            validated = self._apply_validation_hooks(record)
-            if validated is None:  # Skipped
-                return  # Don't write invalid row
-            record = validated
+        self.write_bulk([record])
 
-        if self.mode not in ["w", "wr"]:
-            raise ValueError("Write mode not enabled")
-        if self.table is None:
-            raise ValueError("Table name required for writing")
+    def _table_exists(self) -> bool:
+        query = "SELECT 1 FROM information_schema.tables WHERE table_schema = 'main' AND table_name = ?"
+        return self.connection.execute(query, [self.table]).fetchone() is not None
 
-        if self.connection is None:
-            self.connection = duckdb.connect(self.filename)
+    def _ensure_columns(self, records: list[Row]) -> None:
+        """Create the table from the first batch; add later fields and widen types that no longer fit.
 
-        # Get column names from record keys or use existing keys
-        if not hasattr(self, "keys") or self.keys is None:
-            self.keys = list(record.keys())
-
-            # Create table if it doesn't exist
-            def _duckdb_type_from_value(v):
-                # bool is a subclass of int, so check it first
-                if isinstance(v, bool):
-                    return "BOOLEAN"
-                if isinstance(v, int):
-                    return "BIGINT"
-                if isinstance(v, float):
-                    return "DOUBLE"
-                return "VARCHAR"
-
-            columns_def = ", ".join(
-                [f"{self._quote_ident(key)} {_duckdb_type_from_value(record.get(key))}" for key in self.keys]
-            )
-            # Identifiers quoted via _quote_ident(); row values use bound parameters.
-            create_query = f"CREATE TABLE IF NOT EXISTS {self._quote_ident(self.table)} ({columns_def})"  # nosec B608
-            self.connection.execute(create_query)
-            # DuckDB auto-commits, but commit() may exist for compatibility
-            if hasattr(self.connection, "commit"):
-                self.connection.commit()
-
-        # Build INSERT statement
-        columns = ", ".join(self._quote_ident(key) for key in self.keys)
-        placeholders = ", ".join(["?" for _ in self.keys])
-        values = [record.get(key) for key in self.keys]
-
-        # Identifiers quoted via _quote_ident(); row values are bound parameters.
-        insert_query = f"INSERT INTO {self._quote_ident(self.table)} ({columns}) VALUES ({placeholders})"  # nosec B608
-        self.connection.execute(insert_query, values)
-        # DuckDB auto-commits, but commit() may exist for compatibility
-        if hasattr(self.connection, "commit"):
-            self.connection.commit()
-        self.pos += 1
+        DuckDB rounds 2.5 to 2 in a BIGINT column without an error, so the type covers all values
+        seen so far. The types of a table that existed before are left alone.
+        """
+        types = {key: _column_type(record.get(key) for record in records) for key in union_keys(records)}
+        table = self._quote_ident(self.table)
+        # Identifiers quoted via _quote_ident(); type names come from _column_type().
+        if self.keys is None:
+            self._widen_types = not self._table_exists()
+            columns_def = ", ".join(f"{self._quote_ident(key)} {kind or 'VARCHAR'}" for key, kind in types.items())
+            self.connection.execute(f"CREATE TABLE IF NOT EXISTS {table} ({columns_def})")  # nosec B608
+            self.keys = list(types)
+            self._column_types = types
+            return
+        for key, kind in types.items():
+            column = self._quote_ident(key)
+            if key not in self._column_types:
+                self.connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind or 'VARCHAR'}")  # nosec B608
+                self.keys.append(key)
+                self._column_types[key] = kind
+                continue
+            known = self._column_types[key]
+            wider = _wider_type(known, kind)
+            if wider != known:
+                self._column_types[key] = wider
+                if self._widen_types:
+                    self.connection.execute(f"ALTER TABLE {table} ALTER COLUMN {column} TYPE {wider}")  # nosec B608
 
     def write_bulk(self, records: list[Row]) -> None:
         """Write bulk DuckDB records"""
@@ -289,31 +298,7 @@ class DuckDBDatabaseIterable(BaseFileIterable):
         if not records:
             return
 
-        # Get column names from first record or use existing keys
-        if not hasattr(self, "keys") or self.keys is None:
-            self.keys = list(records[0].keys())
-
-            # Create table if it doesn't exist
-            def _duckdb_type_from_value(v):
-                # bool is a subclass of int, so check it first
-                if isinstance(v, bool):
-                    return "BOOLEAN"
-                if isinstance(v, int):
-                    return "BIGINT"
-                if isinstance(v, float):
-                    return "DOUBLE"
-                return "VARCHAR"
-
-            first = records[0]
-            columns_def = ", ".join(
-                [f"{self._quote_ident(key)} {_duckdb_type_from_value(first.get(key))}" for key in self.keys]
-            )
-            # Identifiers quoted via _quote_ident(); row values use bound parameters.
-            create_query = f"CREATE TABLE IF NOT EXISTS {self._quote_ident(self.table)} ({columns_def})"  # nosec B608
-            self.connection.execute(create_query)
-            # DuckDB auto-commits, but commit() may exist for compatibility
-            if hasattr(self.connection, "commit"):
-                self.connection.commit()
+        self._ensure_columns(records)
 
         # Build INSERT statement
         columns = ", ".join(self._quote_ident(key) for key in self.keys)

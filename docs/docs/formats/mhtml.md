@@ -59,6 +59,7 @@ with open_iterable('output.mhtml', mode='w') as dest:
 1. **Web archive focus**: Designed for web page archiving
 2. **Complex structure**: Multipart MIME structure can be complex
 3. **Memory usage**: Large web pages may use significant memory
+4. **Single document**: A file holds one page; writing a second record raises `WriteError`
 
 ## Compression Support
 

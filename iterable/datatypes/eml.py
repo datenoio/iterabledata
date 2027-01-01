@@ -6,6 +6,7 @@ from email.utils import parsedate_to_datetime
 from typing import Any
 
 from ..base import BaseCodec, BaseFileIterable
+from ..exceptions import WriteError
 from ..types import Row
 
 
@@ -142,6 +143,10 @@ class EMLIterable(BaseFileIterable):
                 return  # Don't write invalid row
             record = validated
 
+        if self.pos:
+            raise self._single_record_error()
+        self.pos += 1
+
         msg = email.message.EmailMessage()
 
         # Set headers
@@ -171,7 +176,15 @@ class EMLIterable(BaseFileIterable):
             self.fobj.write(msg.as_string())
 
     def write_bulk(self, records: list[Row]) -> None:
-        """Write bulk EML records"""
-        # EML typically contains one message, so write the first one
+        """Write one EML record; the file cannot hold more"""
+        if len(records) > 1:
+            raise self._single_record_error()
         if records:
             self.write(records[0])
+
+    def _single_record_error(self) -> WriteError:
+        return WriteError(
+            "EML files hold one message; write each record to its own file",
+            filename=getattr(self, "filename", None),
+            error_code="SINGLE_RECORD_FORMAT",
+        )

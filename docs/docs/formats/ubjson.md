@@ -16,14 +16,15 @@ UBJSON (Universal Binary JSON) is a binary JSON format that's a drop-in replacem
 The UBJSON implementation:
 - Uses `py-ubjson` library for decoding
 - Reads entire file into memory
-- Supports arrays and single objects
+- Supports a single object, an array, or a sequence of top-level items
+- Raises `FormatParseError` for truncated or invalid data
 - Converts UBJSON data to Python objects
 
 ### Writing
 
 Writing support:
 - Encodes Python objects to UBJSON format
-- Writes binary UBJSON data
+- Writes each record as one top-level item
 - Supports nested structures
 
 ### Key Features
@@ -57,7 +58,7 @@ No specific parameters required.
 1. **py-ubjson dependency**: Requires `py-ubjson` package
 2. **Binary format**: Not human-readable
 3. **Memory usage**: Entire file is loaded into memory
-4. **File structure**: Expects single object or array of objects
+4. **File structure**: Expects a single object, an array of objects, or a sequence of them
 
 ## Compression Support
 

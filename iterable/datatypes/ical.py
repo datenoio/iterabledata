@@ -90,6 +90,7 @@ class ICALIterable(BaseFileIterable):
         """Reset iterable"""
         super().reset()
         self.pos = 0
+        self._events: list[Any] = []
         if self.mode == "r":
             content = self.fobj.read()
 
@@ -153,25 +154,10 @@ class ICALIterable(BaseFileIterable):
 
     def write(self, record: Row) -> None:
         """Write single iCal record"""
-        # Apply validation hooks if configured
-        if self._validation_hooks:
-            validated = self._apply_validation_hooks(record)
-            if validated is None:  # Skipped
-                return  # Don't write invalid row
-            record = validated
-
-        if HAS_ICALENDAR:
-            cal = Calendar()
-            cal.add_component(_record_to_icalendar_event(record))
-            self.fobj.write(cal.to_ical().decode("utf-8"))
-        else:
-            # ics library
-            cal = ics.Calendar()
-            cal.events.add(_record_to_ics_event(record))
-            self.fobj.write(str(cal))
+        self.write_bulk([record])
 
     def write_bulk(self, records: list[Row]) -> None:
-        """Write bulk iCal records"""
+        """Write bulk iCal records (collected; ``close()`` writes one calendar with all events)"""
         # Apply validation hooks if configured
         if self._validation_hooks:
             validated_records = []
@@ -181,13 +167,26 @@ class ICALIterable(BaseFileIterable):
                     validated_records.append(validated)
             records = validated_records
 
+        make_event = _record_to_icalendar_event if HAS_ICALENDAR else _record_to_ics_event
+        self._events.extend(make_event(record) for record in records)
+
+    def close(self) -> None:
+        """Write the calendar with the collected events and close the file"""
+        events, self._events = self._events, []
+        try:
+            if events and self.fobj is not None:
+                self.fobj.write(self._serialize(events))
+        finally:
+            super().close()
+
+    @staticmethod
+    def _serialize(events: list[Any]) -> str:
         if HAS_ICALENDAR:
             cal = Calendar()
-            for record in records:
-                cal.add_component(_record_to_icalendar_event(record))
-            self.fobj.write(cal.to_ical().decode("utf-8"))
-        else:
-            cal = ics.Calendar()
-            for record in records:
-                cal.events.add(_record_to_ics_event(record))
-            self.fobj.write(str(cal))
+            for event in events:
+                cal.add_component(event)
+            return cal.to_ical().decode("utf-8")
+        cal = ics.Calendar()
+        for event in events:
+            cal.events.add(event)
+        return str(cal)

@@ -15,7 +15,8 @@ EDN (Extensible Data Notation) is a data format used in Clojure. It's similar to
 The EDN implementation:
 - Uses `edn_format` or `pyedn` library for parsing
 - Parses EDN data structures
-- Supports multiple EDN values (line-delimited)
+- Supports multiple top-level EDN values, on one or several lines each
+- Raises `FormatParseError` for invalid data instead of skipping it
 - Converts EDN data to Python objects
 
 ### Writing

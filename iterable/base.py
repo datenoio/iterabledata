@@ -230,6 +230,10 @@ class BaseFileIterable(BaseIterable):
     """Basic file iterable."""
 
     datamode = "text"
+    # Writers with fixed columns: ``"raise"`` on a field outside them, or ``"ignore"`` it.
+    extra_fields: str = "raise"
+    # True when the output columns are inferred from the first batch of records.
+    infers_columns_from_first_batch = False
     # ``newline`` for text wrappers over codec streams; ``None`` is universal-newline mode.
     text_newline: str | None = None
     # Binary stream that ``open_iterable()`` opened itself (a cloud URL): ``close()`` closes it,
@@ -755,10 +759,13 @@ class BaseFileIterable(BaseIterable):
         - For stream-based sources: no cleanup (streams are managed externally)
         - For cloud URLs: closes the wrapper, the codec and the stream that was opened for the URL
 
+        Errors from a codec are ignored when reading. When writing they mean that the
+        compressed output is incomplete, so the first one is raised after the cleanup.
+
         Raises:
-            Exception: If a cloud upload cannot be completed.
+            Exception: If compressed output or a cloud upload cannot be completed.
         """
-        failure = None
+        failure: Exception | None = None
         if self._owned_stream is not None:
             self._close_owned_source()
         elif self.stype == ITERABLE_TYPE_FILE:
@@ -767,8 +774,10 @@ class BaseFileIterable(BaseIterable):
                 self.fobj = None
         elif self.stype == ITERABLE_TYPE_CODEC:
             failure = self._close_codec_source()
+        already_closed = getattr(self, "_closed", False)
         self._closed = True
-        if self._strict_codec_close and failure is not None:
+        incomplete = not already_closed and self.mode in ("w", "wb", "wr")
+        if failure is not None and (incomplete or self._strict_codec_close):
             raise failure
 
     def _close_owned_source(self) -> None:
@@ -853,7 +862,13 @@ class BaseFileIterable(BaseIterable):
         exc_tb: TracebackType | None,
     ) -> None:
         """Context manager exit."""
-        self.close()
+        try:
+            self.close()
+        except Exception as e:
+            if exc_type is None:
+                raise
+            # The error raised in the ``with`` body is the one to report.
+            file_io_logger.warning(f"Error closing {getattr(self, 'filename', None)}: {e}")
         # Close error log file if we own it
         if self._error_log_owned and self._error_log_file is not None:
             try:

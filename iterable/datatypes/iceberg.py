@@ -97,6 +97,7 @@ class IcebergIterable(BaseFileIterable):
     """
 
     datamode = "binary"
+    infers_columns_from_first_batch = True
     supports_native_batch = False
 
     def __init__(
@@ -332,13 +333,14 @@ class IcebergIterable(BaseFileIterable):
     def _flush_buffer(self) -> None:
         if not self._buffer:
             return
-        self._ensure_table_for_write(self._buffer)
+        # Take the rows first: a batch that cannot be written must not fail the next one.
+        records, self._buffer = self._buffer, []
+        self._ensure_table_for_write(records)
         assert self.table is not None
-        table = records_to_arrow_table(self._buffer, schema=self._arrow_schema)
+        table = records_to_arrow_table(records, schema=self._arrow_schema, extra_fields=self.extra_fields)
         if self._arrow_schema is None:
             self._arrow_schema = table.schema
         self.table.append(table)
-        self._buffer = []
 
     def write(self, record: Row) -> None:
         self.write_bulk([record])

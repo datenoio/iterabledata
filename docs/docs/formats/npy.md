@@ -38,7 +38,7 @@ Read and write NumPy `.npy` / `.npz` arrays as flat row dictionaries.
 ### Writing
 
 - Buffers rows and flushes on `close()`
-- Dict rows become a 2D float array (sorted keys as columns; missing → `0.0`)
+- Dict rows become a 2D float array (sorted keys as columns; missing → `NaN`); a text value raises `WriteError`
 - `.npz` writes use `array_name` (default `"data"`) with `np.savez_compressed`
 - Requires a filename
 

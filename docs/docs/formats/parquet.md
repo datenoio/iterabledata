@@ -89,8 +89,9 @@ finally:
 | `use_pandas` | bool | `True` | No | Use pandas for schema inference. Set to `False` to use PyArrow directly. |
 | `adapt_schema` | bool | `True` | No | Automatically adapt schema from data. If `False`, must provide `keys` or `schema` parameter. |
 | `batch_size` | int | `1024` | No | Batch size for reading/writing. Larger values improve performance but use more memory. Recommended: 10,000-50,000 for writing. |
-| `keys` | list | None | Yes* | Column names. Required if `adapt_schema=False`. When `adapt_schema=True`, column names are inferred from first batch of data. |
+| `keys` | list | None | Yes* | Column names. Required if `adapt_schema=False`. When `adapt_schema=True`, the columns are all fields of the first batch of data. |
 | `schema` | list | None | No | PyArrow schema definition. Advanced option for explicit schema control. |
+| `extra_fields` | str | `raise` | No | A field that is not in the columns: `raise` raises `WriteError`, `ignore` drops it. |
 
 \* Required when `adapt_schema=False`, optional when `adapt_schema=True`
 
@@ -126,6 +127,7 @@ except Exception as e:
 ### Common Errors
 
 - **Schema mismatch**: When `adapt_schema=False`, all records must have the same keys. Use `adapt_schema=True` or ensure consistent structure.
+- **New field or fraction in a later batch** (`WriteError`): The columns and their types are fixed by the first batch. Put more records in the first `write_bulk()` call, increase `row_group_size` (or `scan_limit` in `convert()`), or set `extra_fields="ignore"` to drop new fields.
 - **Missing PyArrow**: Install `pyarrow` package: `pip install pyarrow`
 - **Write buffering**: Records are buffered - call `close()` or use context manager to ensure data is written
 

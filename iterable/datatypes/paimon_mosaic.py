@@ -13,7 +13,7 @@ except ImportError:
     HAS_MOSAIC = False
 
 try:
-    import pyarrow
+    import pyarrow  # noqa: F401
 
     HAS_PYARROW = True
 except ImportError:
@@ -21,6 +21,7 @@ except ImportError:
 
 from ..base import BaseCodec, BaseFileIterable
 from ..exceptions import ReadError
+from ..helpers.columns import records_to_table
 from ..types import Row
 
 DEFAULT_BATCH_SIZE = 1024
@@ -76,6 +77,7 @@ class PaimonMosaicIterable(BaseFileIterable):
     """
 
     datamode = "binary"
+    infers_columns_from_first_batch = True
 
     def __init__(
         self,
@@ -225,7 +227,7 @@ class PaimonMosaicIterable(BaseFileIterable):
         if self._writer is not None:
             return
         assert self.filename is not None
-        table = pyarrow.Table.from_pylist(records)
+        table = records_to_table(records)
         self._arrow_schema = table.schema
         self._writer_file = open(self.filename, "wb")
         opts = _build_writer_options(self._writer_options_raw)
@@ -234,11 +236,11 @@ class PaimonMosaicIterable(BaseFileIterable):
     def _flush_buffer(self) -> None:
         if not self._buffer:
             return
-        self._ensure_writer(self._buffer)
+        # Take the rows first: a batch that cannot be converted must not fail the next one.
+        records, self._buffer = self._buffer, []
+        self._ensure_writer(records)
         assert self._writer is not None and self._arrow_schema is not None
-        table = pyarrow.Table.from_pylist(self._buffer, schema=self._arrow_schema)
-        self._writer.write(table)
-        self._buffer = []
+        self._writer.write(records_to_table(records, self._arrow_schema, self.extra_fields, self.filename))
 
     def write(self, record: Row) -> None:
         self.write_bulk([record])

@@ -24,7 +24,7 @@ The iCal implementation:
 
 Writing support:
 - Creates iCalendar format
-- Writes calendar events
+- Writes all events into one calendar when the file is closed; they are kept in memory until then
 - Supports event properties
 
 ### Key Features

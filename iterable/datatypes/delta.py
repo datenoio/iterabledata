@@ -31,6 +31,7 @@ class DeltaIterable(BaseFileIterable):
     """
 
     datamode = "binary"
+    infers_columns_from_first_batch = True
     supports_native_batch = False
 
     def __init__(
@@ -184,9 +185,11 @@ class DeltaIterable(BaseFileIterable):
     def _flush_buffer(self) -> None:
         if not self._buffer:
             return
+        # Take the rows first: a batch that cannot be written must not fail the next one.
+        records, self._buffer = self._buffer, []
         if self._arrow_schema is None:
-            self._arrow_schema = infer_arrow_schema(self._buffer)
-        table = records_to_arrow_table(self._buffer, schema=self._arrow_schema)
+            self._arrow_schema = infer_arrow_schema(records)
+        table = records_to_arrow_table(records, schema=self._arrow_schema, extra_fields=self.extra_fields)
         mode = self.write_mode
         if self._wrote_once and mode in {"error", "ignore"}:
             mode = "append"
@@ -197,7 +200,6 @@ class DeltaIterable(BaseFileIterable):
         # Subsequent flushes in the same writer should append
         if self.write_mode in {"overwrite", "error"}:
             self.write_mode = "append"
-        self._buffer = []
 
     def write(self, record: Row) -> None:
         self.write_bulk([record])

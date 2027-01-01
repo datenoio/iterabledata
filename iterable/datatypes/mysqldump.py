@@ -5,10 +5,32 @@ import typing
 from typing import Any
 
 from ..base import BaseCodec, BaseFileIterable
+from ..helpers.columns import check_known_fields, union_keys
 from ..types import Row
+
+# MySQL string escapes; any other escaped character stands for itself.
+_ESCAPES = {"\\": "\\\\", "'": "\\'", "\n": "\\n", "\r": "\\r", "\0": "\\0", "\x1a": "\\Z"}
+_UNESCAPES = {"n": "\n", "r": "\r", "t": "\t", "b": "\b", "0": "\0", "Z": "\x1a"}
+_ESCAPE_TABLE = str.maketrans(_ESCAPES)
+
+
+def _sql_value(value: Any) -> str:
+    """Render one value of an INSERT row."""
+    if value is None:
+        return "NULL"
+    if isinstance(value, str):
+        return f"'{value.translate(_ESCAPE_TABLE)}'"
+    return str(value)
+
+
+def _unescape(text: str) -> str:
+    """Decode the backslash escapes of a quoted MySQL string."""
+    return re.sub(r"\\(.)", lambda match: _UNESCAPES.get(match.group(1), match.group(1)), text, flags=re.DOTALL)
 
 
 class MySQLDumpIterable(BaseFileIterable):
+    infers_columns_from_first_batch = True
+
     def __init__(
         self,
         filename: str | None = None,
@@ -76,6 +98,7 @@ class MySQLDumpIterable(BaseFileIterable):
         else:
             self.entries = []
             self.current_table = None
+            self._columns: dict[str, list[str]] = {}
 
     @staticmethod
     def id() -> str:
@@ -106,7 +129,12 @@ class MySQLDumpIterable(BaseFileIterable):
         while i < len(values_str):
             char = values_str[i]
 
-            if char in ("'", '"') and (i == 0 or values_str[i - 1] != "\\"):
+            if in_quotes and char == "\\":
+                # Keep the escape pair together, so an escaped backslash does not hide the closing quote.
+                current_value += values_str[i : i + 2]
+                i += 2
+                continue
+            if char in ("'", '"'):
                 if not in_quotes:
                     in_quotes = True
                     quote_char = char
@@ -164,9 +192,9 @@ class MySQLDumpIterable(BaseFileIterable):
             # Remove quotes and unescape
             value_str = value_str.strip()
             if value_str.startswith("'") and value_str.endswith("'"):
-                value_str = value_str[1:-1].replace("\\'", "'").replace("\\\\", "\\")
+                value_str = _unescape(value_str[1:-1])
             elif value_str.startswith('"') and value_str.endswith('"'):
-                value_str = value_str[1:-1].replace('\\"', '"').replace("\\\\", "\\")
+                value_str = _unescape(value_str[1:-1])
             elif value_str.upper() == "NULL":
                 value_str = None
 
@@ -188,42 +216,47 @@ class MySQLDumpIterable(BaseFileIterable):
             if validated is None:  # Skipped
                 return  # Don't write invalid row
             record = validated
-
-        table = record.pop("_table", "data")
-
-        if self.current_table != table:
-            if self.current_table is not None:
-                self.fobj.write(";\n")
-            # Backtick-quote the identifier; escape embedded backticks by doubling (MySQL rule).
-            escaped_table = table.replace("`", "``")
-            self.fobj.write(f"INSERT INTO `{escaped_table}` VALUES\n")  # nosec B608
-            self.current_table = table
-            self.first_row = True
-        else:
-            self.fobj.write(",\n")
-
-        # Build VALUES clause
-        values = []
-        for _key, value in record.items():
-            if value is None:
-                values.append("NULL")
-            elif isinstance(value, str):
-                # Escape quotes
-                escaped = value.replace("'", "\\'").replace("\\", "\\\\")
-                values.append(f"'{escaped}'")
-            else:
-                values.append(str(value))
-
-        values_str = "(" + ",".join(values) + ")"
-        if self.first_row:
-            self.fobj.write(f"  {values_str}")
-            self.first_row = False
-        else:
-            self.fobj.write(f"  {values_str}")
+        self._write_rows([record])
 
     def write_bulk(self, records: list[Row]) -> None:
         """Write bulk MySQL dump records"""
-        for record in records:
-            self.write(record)
-        if self.current_table:
+        if self._validation_hooks:
+            validated_records = (self._apply_validation_hooks(record) for record in records)
+            records = [record for record in validated_records if record is not None]
+        self._write_rows(records)
+        self._end_statement()
+
+    def _write_rows(self, records: list[Row]) -> None:
+        """Append rows to INSERT statements, all rows of a table with the same columns."""
+        rows = [
+            (record.get("_table", "data"), {key: value for key, value in record.items() if key != "_table"})
+            for record in records
+        ]
+        by_table: dict[str, list[Row]] = {}
+        for table, row in rows:
+            by_table.setdefault(table, []).append(row)
+        for table, table_rows in by_table.items():
+            columns = self._columns.setdefault(table, union_keys(table_rows))
+            check_known_fields(table_rows, columns, self.extra_fields, getattr(self, "filename", None))
+
+        for table, row in rows:
+            if self.current_table == table:
+                self.fobj.write(",\n")
+            else:
+                self._end_statement()
+                # Backtick-quote the identifier; escape embedded backticks by doubling (MySQL rule).
+                escaped_table = table.replace("`", "``")
+                self.fobj.write(f"INSERT INTO `{escaped_table}` VALUES\n")  # nosec B608
+                self.current_table = table
+            self.fobj.write(f"  ({','.join(_sql_value(row.get(column)) for column in self._columns[table])})")
+
+    def _end_statement(self) -> None:
+        if self.current_table is not None:
             self.fobj.write(";\n")
+            self.current_table = None
+
+    def close(self) -> None:
+        """Terminate an open INSERT statement and close the file"""
+        if self.mode == "w" and self.fobj is not None and not self._closed:
+            self._end_statement()
+        super().close()

@@ -10,6 +10,7 @@ from avro.datafile import DataFileReader, DataFileWriter
 from avro.io import DatumReader, DatumWriter
 
 from ..base import DEFAULT_BULK_NUMBER, BaseCodec, BaseFileIterable
+from ..helpers.columns import check_known_fields, union_keys
 from ..types import Row
 
 # Avro names must start with [A-Za-z_] and contain only [A-Za-z0-9_] afterwards.
@@ -94,11 +95,12 @@ class AVROIterable(BaseFileIterable):
         self.writer = DataFileWriter(self.fobj, DatumWriter(), parsed, codec=self.compression)
         self._writer_pending = False
 
-    def _ensure_writer(self, record: Row) -> None:
-        """Lazily create the writer, inferring field names from the first record."""
+    def _ensure_writer(self, records: list[Row]) -> None:
+        """Lazily create the writer, inferring field names from the first batch."""
         if self._writer_pending:
-            self.keys = list(record.keys())
+            self.keys = union_keys(records)
             self._create_writer()
+        check_known_fields(records, self.keys, self.extra_fields, getattr(self, "filename", None))
 
     def _coerce(self, record: Row) -> dict:
         """Coerce a record to the all-nullable-string schema.
@@ -156,7 +158,7 @@ class AVROIterable(BaseFileIterable):
                 return  # Don't write invalid row
             record = validated
 
-        self._ensure_writer(record)
+        self._ensure_writer([record])
         self.writer.append(self._coerce(record))
 
     def write_bulk(self, records: list[Row]) -> None:
@@ -172,6 +174,6 @@ class AVROIterable(BaseFileIterable):
 
         if not records:
             return
-        self._ensure_writer(records[0])
+        self._ensure_writer(records)
         for record in records:
             self.writer.append(self._coerce(record))

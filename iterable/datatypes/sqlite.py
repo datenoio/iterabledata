@@ -8,6 +8,7 @@ from typing import Any
 
 from ..base import DEFAULT_BULK_NUMBER, BaseCodec, BaseFileIterable
 from ..exceptions import ReadError, WriteError
+from ..helpers.columns import union_keys
 from ..types import Row
 
 
@@ -226,47 +227,23 @@ class SQLiteIterable(BaseFileIterable):
 
     def write(self, record: Row) -> None:
         """Write single SQLite record"""
-        if self.mode not in ["w", "wr"]:
-            raise WriteError(
-                "Write mode not enabled",
-                filename=self.filename,
-                error_code="INVALID_MODE",
-            )
-        if self.table is None:
-            raise WriteError(
-                "Table name required for writing",
-                filename=self.filename,
-                error_code="INVALID_PARAMETER",
-            )
-        if self._validation_hooks:
-            validated = self._apply_validation_hooks(record)
-            if validated is None:
-                return
-            record = validated
+        self.write_bulk([record])
 
-        if self.connection is None:
-            self.connection = sqlite3.connect(self.filename)
-
-        # Get column names from record keys or use existing keys
-        if not hasattr(self, "keys") or self.keys is None:
-            self.keys = list(record.keys())
-            # Create table if it doesn't exist
-            columns_def = ", ".join([f"{self._quote_ident(key)} TEXT" for key in self.keys])
+    def _ensure_columns(self, records: list[Row]) -> None:
+        """Create the table from the first batch and add a column for each field seen later."""
+        fields = union_keys(records)
+        table = self._quote_ident(self.table)
+        if self.keys is None:
+            columns_def = ", ".join(f"{self._quote_ident(key)} TEXT" for key in fields)
             # Identifiers quoted via _quote_ident(); row values use bound parameters.
-            create_query = f"CREATE TABLE IF NOT EXISTS {self._quote_ident(self.table)} ({columns_def})"  # nosec B608
-            self.connection.execute(create_query)
-            self.connection.commit()
-
-        # Build INSERT statement
-        columns = ", ".join(self._quote_ident(key) for key in self.keys)
-        placeholders = ", ".join(["?" for _ in self.keys])
-        values = [record.get(key) for key in self.keys]
-
-        # Identifiers quoted via _quote_ident(); row values are bound parameters.
-        insert_query = f"INSERT INTO {self._quote_ident(self.table)} ({columns}) VALUES ({placeholders})"  # nosec B608
-        self.connection.execute(insert_query, values)
-        self.connection.commit()
-        self.pos += 1
+            self.connection.execute(f"CREATE TABLE IF NOT EXISTS {table} ({columns_def})")  # nosec B608
+            self.keys = fields
+            return
+        known = set(self.keys)
+        for key in fields:
+            if key not in known:
+                self.connection.execute(f"ALTER TABLE {table} ADD COLUMN {self._quote_ident(key)} TEXT")  # nosec B608
+                self.keys.append(key)
 
     def write_bulk(self, records: list[Row]) -> None:
         """Write bulk SQLite records"""
@@ -296,15 +273,7 @@ class SQLiteIterable(BaseFileIterable):
         if not records:
             return
 
-        # Get column names from first record or use existing keys
-        if not hasattr(self, "keys") or self.keys is None:
-            self.keys = list(records[0].keys())
-            # Create table if it doesn't exist
-            columns_def = ", ".join([f"{self._quote_ident(key)} TEXT" for key in self.keys])
-            # Identifiers quoted via _quote_ident(); row values use bound parameters.
-            create_query = f"CREATE TABLE IF NOT EXISTS {self._quote_ident(self.table)} ({columns_def})"  # nosec B608
-            self.connection.execute(create_query)
-            self.connection.commit()
+        self._ensure_columns(records)
 
         # Build INSERT statement
         columns = ", ".join(self._quote_ident(key) for key in self.keys)

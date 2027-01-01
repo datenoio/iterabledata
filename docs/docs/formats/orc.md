@@ -23,7 +23,8 @@ The ORC implementation:
 Writing support:
 - Requires schema or keys specification
 - Supports compression (default: level 5)
-- Writes ORC files with schema
+- Writes ORC files with schema; without one the columns are all fields of the first batch
+- A later new field raises `WriteError`; `extra_fields="ignore"` drops it
 - Efficient columnar writing
 
 ### Key Features

@@ -14,7 +14,8 @@ CBOR (Concise Binary Object Representation) is a binary data format inspired by 
 
 The CBOR implementation:
 - Uses `cbor2` for decoding (`pip install iterabledata[cbor]`)
-- Supports reading single objects or arrays
+- Supports a single object, an array, or a sequence of top-level items (RFC 8742)
+- Raises `FormatParseError` for truncated or invalid data
 - Converts CBOR data to Python objects
 - Handles nested structures
 
@@ -22,7 +23,7 @@ The CBOR implementation:
 
 Writing support:
 - Encodes Python objects to CBOR format
-- Writes binary CBOR data
+- Writes each record as one top-level item
 - Supports nested structures
 
 ### Key Features
@@ -56,7 +57,7 @@ No specific parameters required.
 
 1. **CBOR extra**: Requires `pip install iterabledata[cbor]` (`cbor2`)
 2. **Binary format**: Not human-readable
-3. **File structure**: Expects single object or array of objects
+3. **File structure**: Expects a single object, an array of objects, or a sequence of them
 4. **Memory usage**: Entire file may be loaded into memory
 
 ## Compression Support

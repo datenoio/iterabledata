@@ -59,6 +59,8 @@ Path to the file, a cloud URI, or a file-like object (treated as `stream`). Opti
 - `'r'` / `'rb'` — read
 - `'w'` / `'wb'` — write
 
+Any other mode, such as `'a'`, raises `ValueError`.
+
 ### `format`
 
 Explicit format id (for example `'json'`, `'geoparquet'`, `'kafka'`). Also accepted as `iterableargs={"format": "json"}`. Bypasses extension detection.
