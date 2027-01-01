@@ -175,6 +175,7 @@ class KMLIterable(BaseFileIterable):
         if options is None:
             options = {}
         super().__init__(filename, stream, codec=codec, mode=mode, binary=True, encoding="utf8", options=options)
+        # Has no effect, accepted for compatibility: no name of an element or attribute gets into a feature.
         self.prefix_strip = prefix_strip
         self.reset()
 
