@@ -1,9 +1,12 @@
 import os
 
+import pytest
 from fixdata import FIXTURES
 from optional_datatypes import require_datatype
 
 GMLIterable = require_datatype("GMLIterable")
+
+from lxml import etree  # noqa: E402
 
 # Create fixture file if it doesn't exist
 FIXTURE_FILE = "fixtures/2cols6rows.gml"
@@ -160,11 +163,58 @@ def test_gml_feature_members_container(tmp_path):
 
 
 def test_gml_parse_errors_are_not_swallowed(tmp_path):
-    import pytest
-
     from iterable.helpers.detect import open_iterable
 
     path = tmp_path / "empty.gml"
     path.write_text("", encoding="utf-8")
     with pytest.raises(Exception, match="(?i)empty|document"):
         list(open_iterable(str(path)))
+
+
+NESTED_GML = (
+    '<gml:FeatureCollection xmlns:gml="http://www.opengis.net/gml/3.2"><gml:featureMember><F>'
+    "<name>A</name><w><z>1</z><z>2</z></w><deep unit='m'><x><y>3</y></x></deep><empty/>"
+    "<the_geom><gml:Point><gml:pos>1 2</gml:pos></gml:Point></the_geom>"
+    "</F></gml:featureMember></gml:FeatureCollection>"
+)
+
+
+@pytest.mark.parametrize("space", ["", "  ", "\t"])
+def test_gml_indentation_does_not_hide_nested_elements(tmp_path, space):
+    root = etree.fromstring(NESTED_GML)
+    etree.indent(root, space=space)
+    text = etree.tostring(root, encoding="unicode")
+    assert "<w>\n" in text
+    expected = {
+        "type": "Feature",
+        "properties": {
+            "name": "A",
+            "w": {"w": {"z": ["1", "2"]}},
+            "deep": {"deep": {"x": {"y": "3"}, "@unit": "m"}},
+            "empty": None,
+            "the_geom": {"the_geom": {"Point": {"pos": "1 2"}}},
+        },
+        "geometry": {"type": "Point", "coordinates": [1.0, 2.0]},
+    }
+    assert _read_gml(tmp_path, NESTED_GML) == [expected]
+    assert _read_gml(tmp_path, text) == [expected]
+
+
+@pytest.mark.parametrize(
+    "element,value",
+    [
+        ("<w/>", None),
+        ("<w></w>", None),
+        # White space without child elements is an empty text, not a missing value.
+        ("<w> </w>", ""),
+        ("<w>\n  </w>", ""),
+        ("<w>\n  a\n  </w>", "a"),
+        # An element with both text and child elements keeps both.
+        ("<w>a<z>1</z></w>", {"w": {"z": "1", "#text": "a"}}),
+        ("<w>\n  a\n  <z>1</z>\n  </w>", {"w": {"z": "1", "#text": "a"}}),
+        ("<w>\n  <!-- x -->\n  <z>1</z></w>", {"w": {"z": "1"}}),
+    ],
+)
+def test_gml_property_with_white_space_or_text(tmp_path, element, value):
+    (row,) = _read_gml(tmp_path, NESTED_GML.replace("<name>A</name>", element).replace("<w><z>1</z><z>2</z></w>", ""))
+    assert row["properties"]["w"] == value

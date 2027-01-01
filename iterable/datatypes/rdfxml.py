@@ -52,7 +52,8 @@ def parse_rdf_description(elem, prefix_strip=True):
         elif "{http://www.w3.org/1999/02/22-rdf-syntax-ns#}resource" in child.attrib:
             obj = child.attrib["{http://www.w3.org/1999/02/22-rdf-syntax-ns#}resource"]
             obj_type = "uri"
-        elif text:
+        elif text and (text.strip() or not child_elements(child)):
+            # White space before a nested element is the indentation of the file, not a literal.
             obj = text.strip()
             obj_type = "literal"
             # Check for datatype

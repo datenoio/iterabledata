@@ -34,6 +34,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - After an unknown entity the parser left out every `&amp;`, `&lt;` and `&gt;` in the rest of the file,
     also in other records. They are read now.
   - In an attribute, the parser still leaves out an unknown entity: `k="a&nbsp;b"` is read as `ab`.
+- **Indented GML and RDF/XML files keep nested elements.** With a line break or spaces before the first
+  nested element, as in most files, the element was read as an empty text and its content was lost without
+  an error. Indented files now give the same records as files without indentation, so the records read from
+  existing files change:
+  - GML: `<w>`, a line break and `<z>1</z></w>` gives `{"w": {"w": {"z": "1"}}}` instead of `{"w": ""}`. This
+    includes a geometry in an element with its own name, such as `the_geom`: it is in the properties as well
+    as in `geometry`.
+  - GML: an element with both text and nested elements gives both, with the text in `#text`. It gave only the
+    text: `<w>a<z>1</z></w>` was `{"w": "a"}` and is `{"w": {"w": {"z": "1", "#text": "a"}}}`.
+  - RDF/XML triples: a property with a nested description has an object of type `bnode` instead of an empty
+    `literal`. A property with both text and nested elements still gives the text.
+  - An element with only white space still gives an empty text.
 - Reading an `.xml` file without `tagname` says that the parameter is required and how to pass it. The
   message was `'XMLIterable' object has no attribute 'tagname'`, and `on_error="skip"` gave no records.
 

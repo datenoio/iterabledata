@@ -4,6 +4,9 @@ import pytest
 
 pytest.importorskip("lxml", reason="lxml is required for RDF/XML support")
 
+from lxml import etree  # noqa: E402
+
+from iterable import open_iterable  # noqa: E402
 from iterable.datatypes import RDFXMLIterable  # noqa: E402
 
 
@@ -100,3 +103,72 @@ class TestRDFXML:
 
         if os.path.exists(test_file):
             os.unlink(test_file)
+
+
+RDF = (
+    '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:d="http://example.org/">'
+    '<rdf:Description rdf:about="http://example.org/a">{}</rdf:Description></rdf:RDF>'
+)
+NESTED = (
+    "<d:t xml:lang='en'>x</d:t><d:n><rdf:Description><d:q>1</d:q></rdf:Description></d:n>"
+    "<d:p rdf:parseType='Resource'><d:r>2</d:r></d:p><d:u rdf:resource='http://example.org/b'/><d:e/>"
+)
+
+
+def _read_rdf(tmp_path, text, **iterableargs):
+    path = tmp_path / "data.rdf"
+    path.write_text(text, encoding="utf-8")
+    with open_iterable(str(path), iterableargs=iterableargs) as source:
+        return list(source)
+
+
+def _triples(record):
+    """Predicate, type and object of each triple, without the names of blank nodes, which differ on each read."""
+    return [
+        (t["predicate"], t["object_type"], None if t["object_type"] == "bnode" else t["object"])
+        for t in record["triples"]
+    ]
+
+
+@pytest.mark.parametrize("space", [None, "", "  ", "\t"])
+def test_indentation_does_not_hide_nested_descriptions(tmp_path, space):
+    root = etree.fromstring(RDF.format(NESTED))
+    if space is not None:
+        etree.indent(root, space=space)
+    text = etree.tostring(root, encoding="unicode")
+    assert ("<d:n>\n" in text) == (space is not None)
+    inner, outer = _read_rdf(tmp_path, text)
+    assert _triples(inner) == [("q", "literal", "1")]
+    assert _triples(outer) == [
+        ("t", "literal", "x"),
+        ("n", "bnode", None),
+        ("p", "bnode", None),
+        ("u", "uri", "http://example.org/b"),
+    ]
+    assert outer["triples"][0]["object_language"] == "en"
+    assert outer["triples"][1]["object"].startswith("_:bnode_")
+
+
+@pytest.mark.parametrize(
+    "element,triples",
+    [
+        ("<d:n/>", []),
+        # White space without child elements is an empty literal.
+        ("<d:n> </d:n>", [("n", "literal", "")]),
+        ("<d:n>\n  </d:n>", [("n", "literal", "")]),
+        # A triple has one object: the text, if there is one besides white space.
+        ("<d:n>a<d:z>1</d:z></d:n>", [("n", "literal", "a")]),
+        ("<d:n>\n  a\n  <d:z>1</d:z>\n  </d:n>", [("n", "literal", "a")]),
+        ("<d:n>\n  <!-- x -->\n  <d:z>1</d:z></d:n>", [("n", "bnode", None)]),
+    ],
+)
+def test_property_with_white_space_or_text(tmp_path, element, triples):
+    (record,) = _read_rdf(tmp_path, RDF.format(element))
+    assert _triples(record) == triples
+
+
+def test_indentation_in_structure_mode(tmp_path):
+    root = etree.fromstring(RDF.format(NESTED))
+    plain = _read_rdf(tmp_path, etree.tostring(root, encoding="unicode"), parse_as_triples=False)
+    etree.indent(root)
+    assert _read_rdf(tmp_path, etree.tostring(root, encoding="unicode"), parse_as_triples=False) == plain

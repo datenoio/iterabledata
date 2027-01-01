@@ -94,14 +94,12 @@ def _extract_feature_properties(elem):
         # Skip geometry elements
         if child_tag in _GML_NON_PROPERTY_TAGS:
             continue
-        text = element_text(child)
-        if text:
-            properties[child_tag] = text.strip()
-        elif child_elements(child):
-            # Nested structure
+        if child_elements(child):
+            # Nested structure. The white space of an indented file is not in it; other text is its "#text".
             properties[child_tag] = etree_to_dict(child)
         else:
-            properties[child_tag] = None
+            text = element_text(child)
+            properties[child_tag] = text.strip() if text else None
     return properties
 
 
