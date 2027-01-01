@@ -1,13 +1,21 @@
 from __future__ import annotations
 
 import zipfile
+from typing import Any
 
 from ..base import BaseCodec
+from ._stream import get_underlying_fileobj
 
 
 class ZIPCodec(BaseCodec):
     def __init__(
-        self, filename: str, compression_level: int = 5, mode: str = "r", open_it: bool = False, options: dict = None
+        self,
+        filename: str | None = None,
+        compression_level: int = 5,
+        mode: str = "r",
+        open_it: bool = False,
+        options: dict = None,
+        fileobj: Any = None,
     ):
         if options is None:
             options = {}
@@ -17,10 +25,11 @@ class ZIPCodec(BaseCodec):
             self.filemode = "rb"
         else:
             self.filemode = "r"
-        super().__init__(filename, mode=mode, open_it=open_it, options=options)
+        super().__init__(filename, fileobj=fileobj, mode=mode, open_it=open_it, options=options)
 
     def open(self) -> zipfile.ZipFile:
-        self._archiveobj = zipfile.ZipFile(self.filename, mode=self.mode)
+        source = get_underlying_fileobj(self, zipfile.ZipExtFile) or self.filename
+        self._archiveobj = zipfile.ZipFile(source, mode=self.mode)
         fnames = self._archiveobj.namelist()
         self._fileobj = self._archiveobj.open(fnames[0], self.filemode)
         return self._fileobj

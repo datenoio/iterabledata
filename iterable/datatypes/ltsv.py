@@ -100,14 +100,10 @@ class LTSVIterable(BaseFileIterable):
             try:
                 old_pos = self.fobj.tell()
                 self.fobj.seek(0)
-                content = self.fobj.read()
-                newline_count = content.count(b"\n")
-                if content and not content.endswith(b"\n"):
-                    newline_count += 1
-                total = newline_count
+                total = rowincount(None, self.fobj, include_unterminated=True)
                 self.fobj.seek(old_pos)
             except (AttributeError, OSError):
-                total = rowincount(None, self.fobj)
+                total = rowincount(None, self.fobj, include_unterminated=True)
         else:
             total = 0
 

@@ -1,14 +1,22 @@
 from __future__ import annotations
 
 import lzma
+from typing import Any
 
 from ..base import BaseCodec
+from ._stream import get_underlying_fileobj
 from .profiles import profile_options, resolve_profile
 
 
 class LZMACodec(BaseCodec):
     def __init__(
-        self, filename: str, compression_level: int = 5, mode: str = "r", open_it: bool = False, options: dict = None
+        self,
+        filename: str | None = None,
+        compression_level: int = 5,
+        mode: str = "r",
+        open_it: bool = False,
+        options: dict = None,
+        fileobj: Any = None,
     ):
         if options is None:
             options = {}
@@ -19,13 +27,14 @@ class LZMACodec(BaseCodec):
             default_level=compression_level,
         )
         self.effective_settings = profile_options("xz", self.profile, self.compression_level)
-        super().__init__(filename, mode=mode, open_it=open_it, options=options)
+        super().__init__(filename, fileobj=fileobj, mode=mode, open_it=open_it, options=options)
 
     def open(self) -> lzma.LZMAFile:
         kwargs: dict = {"format": lzma.FORMAT_XZ}
         if self.mode in ("w", "wb"):
             kwargs["preset"] = self.compression_level
-        self._fileobj = lzma.LZMAFile(self.filename, mode=self.mode, **kwargs)
+        source = get_underlying_fileobj(self, lzma.LZMAFile) or self.filename
+        self._fileobj = lzma.LZMAFile(source, mode=self.mode, **kwargs)
         return self._fileobj
 
     def reset(self):
