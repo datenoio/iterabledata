@@ -89,6 +89,18 @@ with open_iterable("export.csv", iterableargs={"delimiter": ";", "encoding": "cp
     ...
 ```
 
+### A directory of Parquet files
+
+A local directory or a glob pattern is read as one source. Directories named `key=value` become columns:
+
+```python
+with open_iterable("sales/") as source:  # sales/year=2024/part-0.parquet, ...
+    for row in source:
+        print(row)  # {'id': 1, 'amount': 9.5, 'year': 2024}
+```
+
+Partitioned datasets can be read but not written. [Details](https://datenoio.github.io/iterabledata/formats/parquet)
+
 ### Bad records
 
 A record that can't be parsed raises an exception. To skip such records and log them:
