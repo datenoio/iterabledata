@@ -23,6 +23,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - IATI, RDF/XML and GML: an empty or truncated compressed file raises `FormatParseError` instead of
     `XMLSyntaxError`, `EOFError` or `ReadError`. A KMZ file that is not a valid ZIP raises it instead of a
     plain `ValueError`.
+- **XML-based files with a comment, a processing instruction or an unknown entity inside a record are read
+  completely.** XML, ZIP XML, IATI, RDF/XML and GML raised an error for most of them. KML and KMZ left out
+  text or the whole Placemark, GPX gave an empty text and no `ele`, and RDF/XML triples gave a blank node
+  instead of the text, all without an error.
+  - A comment or a processing instruction has no effect: `a<!-- c -->b` is read as `ab`.
+  - An entity that the document does not define, such as `&nbsp;`, stays in the text as it is written:
+    `a&nbsp;b`. So does one that the document type defines, because entities are not resolved. In
+    coordinates and GPX `ele`, the entities of HTML count as their characters.
+  - After an unknown entity the parser left out every `&amp;`, `&lt;` and `&gt;` in the rest of the file,
+    also in other records. They are read now.
+  - In an attribute, the parser still leaves out an unknown entity: `k="a&nbsp;b"` is read as `ab`.
 - Reading an `.xml` file without `tagname` says that the parameter is required and how to pass it. The
   message was `'XMLIterable' object has no attribute 'tagname'`, and `on_error="skip"` gave no records.
 

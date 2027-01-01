@@ -11,6 +11,11 @@ its records. In this mode lxml also accepts a document that breaks off, for
 example after an interrupted download, and closes the open elements itself. The
 helpers raise :class:`XMLBreakError` in that case, because the rest of the
 records would be lost without notice.
+
+An unknown entity such as ``&nbsp;`` is a fatal mistake only in a document without an
+external document type. libxml2 then goes on, but leaves out every later ``&amp;``,
+``&lt;`` and so on, in the following records too. In recovery mode the helpers therefore
+name an external document type, which is never loaded.
 """
 
 from __future__ import annotations
@@ -22,6 +27,17 @@ from typing import Any
 # How much of the end of a document is kept to look for the end tag of the root element. lxml reads
 # at most one chunk (32 KB) after this tag, so a whole-document parser always has the tag in here.
 _TAIL_SIZE = 65536
+
+# External document type for documents without one. ``load_dtd=False`` keeps lxml from loading it.
+_EXTERNAL_ID = ' SYSTEM "_"'
+# How much of a document is read to find out whether it has a document type.
+_PROLOG_SIZE = 1 << 20
+_PROLOG = re.compile(
+    r"(?P<declaration>(?:\ufeff|\xef\xbb\xbf)?(?:<\?xml\s.*?\?>)?)"
+    r"(?:\s|<!--.*?-->|<\?.*?\?>)*"
+    r"(?P<doctype><!DOCTYPE\s+[^\s\[>]+(?=[\s\[>]))?",
+    re.DOTALL,
+)
 
 
 class XMLBreakError(ValueError):
@@ -37,6 +53,83 @@ class XMLBreakError(ValueError):
         super().__init__(message)
         self.root = root
         self.open_elements = open_elements or []
+
+
+def _name_external_dtd(text: str) -> tuple[str, int, int] | None:
+    """Name an external document type in the start of a document that has none.
+
+    Returns:
+        The new text, the position of the inserted part and its length; None if ``text`` ends
+        before it is clear whether the document has a document type.
+    """
+    match = _PROLOG.match(text)
+    assert match is not None  # every part of the pattern is optional
+    rest = text[match.end() :].lstrip()
+    added = ""
+    if match["doctype"]:
+        position = match.end()
+        if not rest or (len(rest) < 6 and rest[0] not in "[>"):
+            return None
+        if rest[0] in "[>":
+            added = _EXTERNAL_ID
+    else:
+        position = match.end("declaration")
+        if any(rest.startswith(markup) or markup.startswith(rest) for markup in ("<!--", "<?", "<!DOCTYPE")):
+            return None
+        if rest[0] == "<":
+            added = f"<!DOCTYPE _{_EXTERNAL_ID}>"
+    # Unknown entities are fatal in a standalone document too. The length stays the same.
+    declaration = re.sub(r"(\sstandalone\s*=\s*)([\"'])yes\2", r"\1\2no\2 ", match["declaration"])
+    return declaration + text[len(declaration) : position] + added + text[position:], position, len(added)
+
+
+class _PrologReader:
+    """File-like source for lxml that names an external document type (see the module description)."""
+
+    def __init__(self, source: Any):
+        self._source = source
+        self._started = False
+        # Line, column and length of the inserted part.
+        self._added = (1, 1, 0)
+
+    def read(self, size: int = -1) -> Any:
+        data = self._source.read(size)
+        if self._started or not data:
+            return data
+        self._started = True
+        while (changed := self._change(data)) is None and len(data) < _PROLOG_SIZE:
+            more = self._source.read(size)
+            if not more:
+                break
+            data += more
+        return data if changed is None else changed
+
+    def _change(self, data: Any) -> Any:
+        """The start of the document with an external document type; None if more data is needed."""
+        text, encoding, cut = data, None, None
+        if not isinstance(data, str):
+            if len(data) < 4:
+                # Can be a part of a byte order mark.
+                return None
+            encoding = "latin-1"
+            if data.startswith((b"\xff\xfe", b"<\0")):
+                encoding = "utf-16-le"
+            elif data.startswith((b"\xfe\xff", b"\0<")):
+                encoding = "utf-16-be"
+            cut = len(data) - len(data) % 2
+            text = data[:cut].decode(encoding, "surrogatepass")
+        changed = _name_external_dtd(text)
+        if changed is None:
+            return None
+        text, position, length = changed
+        line_start = text.rfind("\n", 0, position) + 1
+        self._added = (text.count("\n", 0, position) + 1, position - line_start + 1, length)
+        return text if encoding is None else text.encode(encoding, "surrogatepass") + data[cut:]
+
+    def source_column(self, line: int, column: int) -> int:
+        """Column in the source for a position that lxml reports."""
+        added_line, added_column, length = self._added
+        return column - length if line == added_line and column >= added_column + length else column
 
 
 class _TailReader:
@@ -115,13 +208,15 @@ def _open_elements(root: Any, tags: list[str]) -> list[Any]:
     return branch
 
 
-def _break_message(root: Any, errors: list[Any]) -> str:
+def _break_message(root: Any, errors: list[Any], prolog: _PrologReader) -> str:
     """Describe where a document breaks off."""
     message = f"the XML document is truncated or damaged: <{_qualified_name(root)}> is not closed"
     # libxml2 before 2.14 also reports "Extra content at the end" here, which is misleading.
     own = [e for e in errors if e.type_name != "ERR_DOCUMENT_END"] or errors
     if own:
-        message += f" (last error: {own[-1].message}, line {own[-1].line}, column {own[-1].column})"
+        last = own[-1]
+        column = prolog.source_column(last.line, last.column)
+        message += f" (last error: {last.message}, line {last.line}, column {column})"
     return message
 
 
@@ -164,10 +259,11 @@ def safe_parse(source: Any, recover: bool = True) -> Any:
 
 
 def _parse_stream(etree: Any, source: Any, parser: Any, recover: bool) -> Any:
-    reader = _TailReader(source)
-    tree = etree.parse(reader, parser=parser)
     if not recover:
-        return tree
+        return etree.parse(source, parser=parser)
+    prolog = _PrologReader(source)
+    reader = _TailReader(prolog)
+    tree = etree.parse(reader, parser=parser)
     root = tree.getroot()
     if root is None:
         raise XMLBreakError("no XML document element")
@@ -177,7 +273,7 @@ def _parse_stream(etree: Any, source: Any, parser: Any, recover: bool) -> Any:
     tags = _tail_tags(reader.tail, root)
     if _is_complete(root, errors, tags):
         return tree
-    raise XMLBreakError(_break_message(root, errors), root=root, open_elements=_open_elements(root, tags))
+    raise XMLBreakError(_break_message(root, errors, prolog), root=root, open_elements=_open_elements(root, tags))
 
 
 def safe_iterparse(source: Any, events: tuple[str, ...] | None = None, recover: bool = True) -> Any:
@@ -216,7 +312,8 @@ def _checked_events(etree: Any, source: Any, kwargs: dict[str, Any]) -> Iterator
         with open(source, "rb") as f:
             yield from _checked_events(etree, f, kwargs)
         return
-    reader = _TailReader(source)
+    prolog = _PrologReader(source)
+    reader = _TailReader(prolog)
     context = etree.iterparse(reader, **kwargs)
     item: Any = None
     late: list[Any] = []
@@ -247,7 +344,7 @@ def _checked_events(etree: Any, source: Any, kwargs: dict[str, Any]) -> Iterator
         # Some elements were held back, so the last ones can be complete.
         open_elements = _open_elements(root, tags)
     yield from [(event, elem) for event, elem in late if elem not in open_elements]
-    raise XMLBreakError(_break_message(root, errors), root=root)
+    raise XMLBreakError(_break_message(root, errors, prolog), root=root)
 
 
 def parse_for_reader(reader: Any, source: Any, empty_ok: bool = False) -> tuple[Any, list[Any]]:

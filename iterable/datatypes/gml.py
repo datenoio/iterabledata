@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import typing
-from collections import defaultdict
 from typing import Any
 
 import lxml.etree as etree
@@ -9,33 +8,9 @@ import lxml.etree as etree
 from ..base import BaseCodec, BaseFileIterable
 from ..helpers.geo import feature_parts
 from ..helpers.xmlsec import parse_for_reader
+from ..helpers.xmltext import child_elements, element_text
 from ..types import Row
-
-
-def etree_to_dict(t, prefix_strip=True):
-    """Converts tree of XML elements from lxml to python dictionary"""
-    tag = t.tag if not prefix_strip else t.tag.rsplit("}", 1)[-1]
-    d = {tag: {} if t.attrib else None}
-    children = list(t)
-    if children:
-        dd = defaultdict(list)
-        for dc in map(etree_to_dict, children):
-            for k, v in dc.items():
-                if prefix_strip:
-                    k = k.rsplit("}", 1)[-1]
-                dd[k].append(v)
-        d = {tag: {k: v[0] if len(v) == 1 else v for k, v in dd.items()}}
-    if t.attrib:
-        d[tag].update(("@" + k.rsplit("}", 1)[-1], v) for k, v in t.attrib.items())
-    if t.text:
-        text = t.text.strip()
-        if children or t.attrib:
-            tag = tag.rsplit("}", 1)[-1]
-            if text:
-                d[tag]["#text"] = text
-        else:
-            d[tag] = text
-    return d
+from .xml import etree_to_dict
 
 
 def extract_gml_coordinates(elem, ns):
@@ -45,8 +20,8 @@ def extract_gml_coordinates(elem, ns):
     # Try different GML coordinate formats
     # GML 3.2 posList (GML 3.1 uses the same element in the http://www.opengis.net/gml namespace)
     pos_list = _find_gml_element(elem, "posList", ns)
-    if pos_list is not None and pos_list.text:
-        coords_str = pos_list.text.strip()
+    coords_str = element_text(pos_list, html_entities=True) if pos_list is not None else None
+    if coords_str:
         parts = coords_str.split()
         coords = []
         for i in range(0, len(parts), 2):
@@ -64,8 +39,9 @@ def extract_gml_coordinates(elem, ns):
         if pos_elems:
             coords = []
             for pos_elem in pos_elems:
-                if pos_elem.text:
-                    parts = pos_elem.text.strip().split()
+                pos_str = element_text(pos_elem, html_entities=True)
+                if pos_str:
+                    parts = pos_str.split()
                     if len(parts) >= 2:
                         try:
                             lon = float(parts[0])
@@ -77,8 +53,8 @@ def extract_gml_coordinates(elem, ns):
     # GML 2.0 coordinates
     if coords is None:
         coords_elem = elem.find(".//{http://www.opengis.net/gml}coordinates")
-        if coords_elem is not None and coords_elem.text:
-            coords_str = coords_elem.text.strip()
+        coords_str = element_text(coords_elem, html_entities=True) if coords_elem is not None else None
+        if coords_str:
             # Parse coordinates: "lon,lat lon,lat ..." or "lon,lat,alt lon,lat,alt ..."
             coords = []
             for coord_str in coords_str.split():
@@ -113,14 +89,15 @@ _GML_NON_PROPERTY_TAGS = _GML_GEOMETRY_TAGS + ["geometry", "geometryProperty", "
 def _extract_feature_properties(elem):
     """Extract non-geometry child elements as GeoJSON feature properties."""
     properties = {}
-    for child in elem:
+    for child in child_elements(elem):
         child_tag = child.tag.rsplit("}", 1)[-1]
         # Skip geometry elements
         if child_tag in _GML_NON_PROPERTY_TAGS:
             continue
-        if child.text:
-            properties[child_tag] = child.text.strip()
-        elif len(child) > 0:
+        text = element_text(child)
+        if text:
+            properties[child_tag] = text.strip()
+        elif child_elements(child):
             # Nested structure
             properties[child_tag] = etree_to_dict(child)
         else:
@@ -152,7 +129,7 @@ def _find_geometry_element(elem, ns):
         geom_prop = elem.find(".//geometryProperty")
 
     if geom_prop is not None:
-        return geom_prop[0] if len(geom_prop) > 0 else None
+        return next(iter(child_elements(geom_prop)), None)
 
     # Try direct geometry elements
     for geom_tag in _GML_GEOMETRY_TAGS:

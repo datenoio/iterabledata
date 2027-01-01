@@ -1,38 +1,13 @@
 from __future__ import annotations
 
 import typing
-from collections import defaultdict
 from typing import Any
 
 from ..base import BaseCodec, BaseFileIterable
 from ..helpers.xmlsec import iterparse_for_reader
+from ..helpers.xmltext import child_elements, element_text
 from ..types import Row
-
-
-def etree_to_dict(t, prefix_strip=True):
-    """Converts tree of XML elements from lxml to python dictionary"""
-    tag = t.tag if not prefix_strip else t.tag.rsplit("}", 1)[-1]
-    d = {tag: {} if t.attrib else None}
-    children = list(t)
-    if children:
-        dd = defaultdict(list)
-        for dc in map(etree_to_dict, children):
-            for k, v in dc.items():
-                if prefix_strip:
-                    k = k.rsplit("}", 1)[-1]
-                dd[k].append(v)
-        d = {tag: {k: v[0] if len(v) == 1 else v for k, v in dd.items()}}
-    if t.attrib:
-        d[tag].update(("@" + k.rsplit("}", 1)[-1], v) for k, v in t.attrib.items())
-    if t.text:
-        text = t.text.strip()
-        if children or t.attrib:
-            tag = tag.rsplit("}", 1)[-1]
-            if text:
-                d[tag]["#text"] = text
-        else:
-            d[tag] = text
-    return d
+from .xml import etree_to_dict
 
 
 def parse_rdf_description(elem, prefix_strip=True):
@@ -60,7 +35,8 @@ def parse_rdf_description(elem, prefix_strip=True):
 
     # Parse properties (predicates and objects)
     triples = []
-    for child in elem:
+    for child in child_elements(elem):
+        text = element_text(child)
         child.tag.rsplit("}", 1)[-1] if "}" in child.tag else child.tag
         predicate_uri = child.tag if not prefix_strip else child.tag.rsplit("}", 1)[-1]
 
@@ -76,8 +52,8 @@ def parse_rdf_description(elem, prefix_strip=True):
         elif "{http://www.w3.org/1999/02/22-rdf-syntax-ns#}resource" in child.attrib:
             obj = child.attrib["{http://www.w3.org/1999/02/22-rdf-syntax-ns#}resource"]
             obj_type = "uri"
-        elif child.text:
-            obj = child.text.strip()
+        elif text:
+            obj = text.strip()
             obj_type = "literal"
             # Check for datatype
             if "datatype" in child.attrib:
@@ -89,7 +65,7 @@ def parse_rdf_description(elem, prefix_strip=True):
                 obj_language = child.attrib["lang"]
             elif "{http://www.w3.org/XML/1998/namespace}lang" in child.attrib:
                 obj_language = child.attrib["{http://www.w3.org/XML/1998/namespace}lang"]
-        elif len(child) > 0:
+        elif child_elements(child):
             # Nested RDF structure
             obj = f"_:bnode_{id(child)}"
             obj_type = "bnode"

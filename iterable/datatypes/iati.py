@@ -16,6 +16,7 @@ from typing import Any
 from ..base import BaseCodec, BaseFileIterable
 from ..exceptions import WriteNotSupportedError
 from ..helpers.xmlsec import iterparse_for_reader
+from ..helpers.xmltext import child_elements, element_text
 from ..types import Row
 
 try:
@@ -32,21 +33,24 @@ def _local(tag: str) -> str:
     return tag.rsplit("}", 1)[-1] if tag else tag
 
 
+def _own_text(elem: Any) -> str | None:
+    return (element_text(elem) or "").strip() or None
+
+
 def _text_of(elem: Any) -> str | None:
     if elem is None:
         return None
     # Prefer narrative child text when present (IATI v2).
-    for child in elem:
-        if _local(child.tag) == "narrative" and (child.text or "").strip():
-            return (child.text or "").strip()
-    text = (elem.text or "").strip()
-    return text or None
+    for child in child_elements(elem):
+        if _local(child.tag) == "narrative" and (text := _own_text(child)):
+            return text
+    return _own_text(elem)
 
 
 def _collect_nested(child: Any) -> dict[str, Any]:
     """Collect simple nested narratives / texts from an activity child."""
     nested: dict[str, Any] = {}
-    for sub in child:
+    for sub in child_elements(child):
         sn = _local(sub.tag)
         st = _text_of(sub)
         if st is None and not sub.attrib:
@@ -68,8 +72,8 @@ def _collect_nested(child: Any) -> dict[str, Any]:
 def _child_value(child: Any) -> Any:
     """Value for a non-identifier/title activity child element."""
     value: Any
-    if len(child) == 0 and not child.attrib:
-        value = (child.text or "").strip() or None
+    if not child_elements(child) and not child.attrib:
+        value = _own_text(child)
     else:
         value = {}
         for ak, av in child.attrib.items():
@@ -103,10 +107,10 @@ def _activity_to_dict(elem: Any) -> dict[str, Any]:
     title = None
     children: dict[str, Any] = {}
 
-    for child in elem:
+    for child in child_elements(elem):
         name = _local(child.tag)
         if name == "iati-identifier":
-            identifier = (child.text or "").strip() or None
+            identifier = _own_text(child)
         elif name == "title":
             title = _text_of(child)
         else:

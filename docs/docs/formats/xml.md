@@ -123,6 +123,14 @@ Becomes:
 }
 ```
 
+### Comments and Entities
+
+- **Comments and processing instructions** have no effect: `<n>a<!-- c -->b</n>` is read as `ab`.
+- **Unknown entities**, such as `&nbsp;` in a document that does not define it, stay in the text as they are written: `<n>a&nbsp;b</n>` is read as `a&nbsp;b`. Use `html.unescape()` if they come from HTML.
+- **Entities of the document type** (`<!ENTITY co "ACME">`) are not resolved in a text, for security reasons. They stay as `&co;` too.
+- **Attributes**: the parser leaves out an unknown entity, so `k="a&nbsp;b"` is read as `ab`.
+- **Mixed content**: `#text` is the text before the first child element. Text after a child element is not read.
+
 ## Error Handling
 
 ```python

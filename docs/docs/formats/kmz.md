@@ -68,6 +68,7 @@ KMZ is registered under the `geospatial` extra; parsing requires `lxml` (the `xm
 - **ImportError**: missing `lxml` — install `iterabledata[xml]`
 - **ValueError**: write mode (`mode != "r"`) or no `.kml` in the archive
 - **FormatParseError** (a `ValueError`): invalid ZIP, or a KML document that is truncated or is not XML. For a truncated KML document, `on_error='skip'` or `'warn'` gives the Placemarks before the break
+- **Comments and unknown entities**: comments and processing instructions inside a record have no effect; an unknown entity such as `&nbsp;` stays in the text as it is written. See [XML](xml.md#comments-and-entities).
 - **I/O errors**: missing or unreadable path raise standard file exceptions
 
 ## Related Formats

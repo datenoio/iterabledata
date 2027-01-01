@@ -102,6 +102,7 @@ KML files can be compressed with all supported codecs:
 - **Bad or unsupported input**: may raise `ValueError`, `OSError`, or library-specific errors.
 - See [Troubleshooting](/getting-started/troubleshooting) for decoding, detection, and engine issues.
 - **Truncated file**: a document that breaks off, for example after an interrupted download, raises `FormatParseError`. Use `on_error='skip'` or `'warn'` to get the records before the break.
+- **Comments and unknown entities**: comments and processing instructions inside a record have no effect; an unknown entity such as `&nbsp;` stays in the text as it is written. See [XML](xml.md#comments-and-entities).
 
 ## Related Formats
 

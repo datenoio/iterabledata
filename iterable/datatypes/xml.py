@@ -8,6 +8,7 @@ from xml.sax.saxutils import escape, quoteattr
 from ..base import BaseCodec, BaseFileIterable
 from ..exceptions import FormatParseError
 from ..helpers.xmlsec import XMLBreakError, safe_iterparse
+from ..helpers.xmltext import child_elements, element_text
 
 PREFIX_STRIP = False
 PREFIX = ""
@@ -49,7 +50,8 @@ def etree_to_dict(t, prefix_strip=True):
     """Converts tree of XML elements from lxml to python dictionary"""
     tag = t.tag if not prefix_strip else t.tag.rsplit("}", 1)[-1]
     d = {tag: {} if t.attrib else None}
-    children = list(t)
+    # Most elements have no child nodes, and then the text is ``t.text``.
+    children = child_elements(t) if len(t) else []
     if children:
         dd = defaultdict(list)
         for dc in map(etree_to_dict, children):
@@ -61,8 +63,9 @@ def etree_to_dict(t, prefix_strip=True):
         d = {tag: {k: v[0] if len(v) == 1 else v for k, v in dd.items()}}
     if t.attrib:
         d[tag].update(("@" + k.rsplit("}", 1)[-1], v) for k, v in t.attrib.items())
-    if t.text:
-        text = t.text.strip()
+    text = element_text(t) if len(t) else t.text
+    if text:
+        text = text.strip()
         if children or t.attrib:
             tag = tag.rsplit("}", 1)[-1]
             if text:

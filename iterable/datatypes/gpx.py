@@ -7,6 +7,7 @@ from typing import Any
 
 from ..base import BaseFileIterable
 from ..helpers.xmlsec import parse_for_reader
+from ..helpers.xmltext import element_text
 from ..types import Row
 
 try:
@@ -32,7 +33,7 @@ def _text(elem) -> str | None:
     """Return trimmed text of element or None."""
     if elem is None:
         return None
-    t = elem.text
+    t = element_text(elem)
     return t.strip() if t else None
 
 
@@ -60,7 +61,7 @@ def _point_to_record(elem, point_type: str) -> Row | None:
             t = _text(child)
             if t is not None:
                 try:
-                    rec["ele"] = float(t)
+                    rec["ele"] = float(element_text(child, html_entities=True))
                 except ValueError:
                     rec["ele"] = t
         elif local == "time":
