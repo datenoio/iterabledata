@@ -8,9 +8,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
+### Changed
 
-Conversions that lost data without an error now keep it or raise.
+- **Faster InfluxDB Line Protocol, N-Triples and N-Quads parsing.** The character-by-character
+  scans are replaced with regular expressions: about 3.3x faster per line for Line Protocol and
+  2.4x for N-Triples and N-Quads. Records are unchanged.
+- `open_iterable()` raises `ValueError` for modes other than `r`, `w`, `rb` and `wb`. Mode `"a"` was
+  accepted without appending.
+- NumPy output: a missing value is `NaN` instead of `0.0`, and a text value raises `WriteError`.
+- EML and MHTML output: a second record raises `WriteError`; only one was kept before.
+- HOCON output keeps keys that start with an underscore, except `_key`.
+- TOML and iCalendar outputs are written when the file is closed and hold the records in memory.
+
+### Fixed
 
 - **Fields that are missing from the first record are kept.** Parquet, GeoParquet, Arrow, ORC,
   Delta, Iceberg, DuckLake, Lance, Vortex, Paimon, Paimon Mosaic, PostgreSQL COPY and Avro
@@ -35,15 +45,26 @@ Conversions that lost data without an error now keep it or raise.
 - **SQL dumps** escape quotes and backslashes correctly and give all rows of a table the same columns.
 - **Flat output detection** looks at the last extension only, so `report.csv.jsonl` is not
   treated as CSV, and it respects `toiterableargs={"format": ...}`.
-
-### Changed
-
-- `open_iterable()` raises `ValueError` for modes other than `r`, `w`, `rb` and `wb`. Mode `"a"` was
-  accepted without appending.
-- NumPy output: a missing value is `NaN` instead of `0.0`, and a text value raises `WriteError`.
-- EML and MHTML output: a second record raises `WriteError`; only one was kept before.
-- HOCON output keeps keys that start with an underscore, except `_key`.
-- TOML and iCalendar outputs are written when the file is closed and hold the records in memory.
+- **N-Triples, N-Quads and InfluxDB Line Protocol: escapes are decoded correctly.** Values that
+  contain backslashes read back as they were written. This changes the values read from existing
+  files.
+  - N-Triples and N-Quads: `"C:\\new\\"@en` was read as `C:\\new\\"@en` without a language, and
+    `\\n` as a backslash and a line break. `\\`, `\b`, `\f`, `\'`, `\uXXXX` and `\UXXXXXXXX` are
+    now decoded, the last two also in IRIs, except for characters that an IRI cannot contain.
+  - Line Protocol string fields: `"C:\\new"` was read with a line break in it, and a string that
+    ends with `\\` swallowed the fields after it. `\\` and `\r` are now decoded, and carriage
+    returns are written as `\r` instead of splitting the record.
+  - Line Protocol tags: an escaped comma (`t=a\,b`) no longer cuts the value, an unpaired double
+    quote no longer hides the fields, and a value can end with a backslash, a space or a tab.
+- **InfluxDB Line Protocol: names are escaped and decoded.** Commas, spaces and `=` in tag keys and
+  field keys, and commas and spaces in measurements, are escaped on write and decoded on read, so
+  these names read back unchanged. Double quotes in field keys no longer hide the fields or the
+  timestamp. This changes both written files and the names read from existing ones: `my\ m` is now
+  read as `my m`. Code that escapes names itself must stop, or they are escaped twice.
+- **InfluxDB Line Protocol: records that the format cannot represent raise `ValueError`** on write
+  instead of producing broken lines or other records: a line break in a name or a tag value, a name
+  that ends with a backslash, and a name with a comma or a space right after a tag value that ends
+  with a backslash.
 
 ## [1.2.0] - 2026-11-08
 
