@@ -150,6 +150,7 @@ except Exception as e:
 
 - **"tagname parameter is required"**: Must provide `tagname` parameter when reading ZIPXML files
 - **ZIP parsing errors**: May indicate corrupted ZIP file or invalid archive format
+- **"the XML document is truncated or damaged"**: A file in the archive ends before the end tag of its root element. The message names the file. With `on_error='skip'` or `'warn'` the reader gives the records before the break and goes on with the next file
 - **XML parsing errors**: May indicate malformed XML within the archive
 - **Missing lxml**: Install `lxml` package: `pip install lxml`
 - **Empty archive**: ZIP files with no XML files will return empty results

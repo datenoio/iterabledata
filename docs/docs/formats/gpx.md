@@ -65,7 +65,8 @@ Requires `lxml`.
 
 - **ImportError**: missing `lxml` — install `iterabledata[xml]`
 - **ValueError**: write mode (`mode != "r"`)
-- **Parse / I/O issues**: malformed XML or unreadable files may yield an empty iterator or raise standard I/O exceptions
+- **FormatParseError**: the file is truncated or is not XML. Use `on_error='skip'` or `'warn'` to get the points before the break
+- **I/O errors**: unreadable files raise standard I/O exceptions
 
 ## Related Formats
 

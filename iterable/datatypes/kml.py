@@ -8,7 +8,7 @@ import lxml.etree as etree
 
 from ..base import BaseCodec, BaseFileIterable
 from ..helpers.geo import feature_parts
-from ..helpers.xmlsec import safe_parse
+from ..helpers.xmlsec import parse_for_reader
 from ..types import Row
 
 
@@ -107,6 +107,28 @@ def kml_to_geojson(elem):
     return feature
 
 
+def read_placemarks(reader, source) -> list[Row]:
+    """Features of all Placemark elements with a geometry in a KML document.
+
+    Args:
+        reader: KML or KMZ iterable, for its error policy
+        source: File-like object with the document; a document without any data has no features
+    """
+    root, incomplete = parse_for_reader(reader, source, empty_ok=True)
+    if root is None:
+        return []
+
+    # Find all Placemark elements (main feature container in KML)
+    ns = {"kml": "http://www.opengis.net/kml/2.2"}
+    placemarks = root.findall(".//kml:Placemark", ns)
+    if not placemarks:
+        # Try without namespace
+        placemarks = root.findall(".//Placemark")
+
+    features = [kml_to_geojson(placemark) for placemark in placemarks if placemark not in incomplete]
+    return [feature for feature in features if feature["geometry"] is not None]
+
+
 def _kml_coord_text(c):
     """Format a coordinate tuple as a KML "lon,lat[,alt]" string."""
     return f"{c[0]},{c[1]}" + (f",{c[2]}" if len(c) > 2 else "")
@@ -188,27 +210,8 @@ class KMLIterable(BaseFileIterable):
 
         if self.mode == "r":
             # Parse KML document
-            try:
-                tree = safe_parse(self.fobj)
-                root = tree.getroot()
-
-                # Find all Placemark elements (main feature container in KML)
-                ns = {"kml": "http://www.opengis.net/kml/2.2"}
-                placemarks = root.findall(".//kml:Placemark", ns)
-
-                if not placemarks:
-                    # Try without namespace
-                    placemarks = root.findall(".//Placemark")
-
-                for placemark in placemarks:
-                    feature = kml_to_geojson(placemark)
-                    if feature["geometry"] is not None:
-                        self.features.append(feature)
-
-                self.iterator = iter(self.features)
-            except Exception:
-                self.features = []
-                self.iterator = iter(self.features)
+            self.features = read_placemarks(self, self.fobj)
+            self.iterator = iter(self.features)
 
     @staticmethod
     def id() -> str:

@@ -15,7 +15,7 @@ from typing import Any
 
 from ..base import BaseCodec, BaseFileIterable
 from ..exceptions import WriteNotSupportedError
-from ..helpers.xmlsec import safe_iterparse
+from ..helpers.xmlsec import iterparse_for_reader
 from ..types import Row
 
 try:
@@ -152,7 +152,7 @@ class IATIIterable(BaseFileIterable):
     def reset(self) -> None:
         super().reset()
         self.pos = 0
-        self._parser = safe_iterparse(self.fobj, events=("end",))
+        self._parser = iterparse_for_reader(self, self.fobj)
 
     @staticmethod
     def id() -> str:
@@ -167,7 +167,7 @@ class IATIIterable(BaseFileIterable):
 
     def read(self, skip_empty: bool = True) -> Row:
         while True:
-            _event, elem = next(self._parser)
+            elem = next(self._parser)
             if _local(elem.tag) != self._tag:
                 # Do not clear unmatched elements — that would wipe child text
                 # before the parent iati-activity end event is reached.

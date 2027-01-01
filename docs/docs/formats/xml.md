@@ -32,7 +32,7 @@ The XML implementation streams one `<tagname>` element per record under a root e
 - **Text content**: Element text is included (key: `#text`)
 - **Iterative parsing**: Processes large files efficiently
 - **Streaming writes**: One element per record, no buffering
-- **Error recovery**: Handles malformed XML with recovery mode
+- **Error recovery**: Reads documents with small mistakes, such as an unescaped `&`. Truncated documents raise an error
 
 ## Usage
 
@@ -149,7 +149,8 @@ except Exception as e:
 
 ### Common Errors
 
-- **"tagname parameter is required"**: Must provide `tagname` parameter when reading XML files
+- **"tagname parameter is required"**: Must provide `tagname` parameter when reading XML files. `list_tables()` gives the names in the file
+- **"the XML document is truncated or damaged"**: The file ends before the end tag of its root element, for example after an interrupted download. An unescaped `<` in a text has the same effect, because the parser ignores everything after it. The reader raises `FormatParseError` after the last complete record; `iterableargs={'on_error': 'skip'}` or `'warn'` gives these records without the exception
 - **XML parsing errors**: May indicate malformed XML - check file format
 - **Memory errors**: Very large XML files may require more memory - consider processing in chunks
 - **Missing lxml**: Install `lxml` package: `pip install lxml`

@@ -1,18 +1,136 @@
-"""Hardened XML parsing helpers (XXE protection).
+"""Hardened XML parsing helpers (XXE protection, detection of incomplete documents).
 
 All lxml parsing in the library goes through these helpers so that untrusted
 XML input cannot exploit external entity resolution (XXE), load remote DTDs,
 or trigger network access during parsing. lxml is imported lazily because XML
 support is an optional dependency.
+
+Parsing uses lxml's recovery mode by default, so a document with small mistakes
+(an unescaped ``&``, an unknown entity, text after the root element) still gives
+its records. In this mode lxml also accepts a document that breaks off, for
+example after an interrupted download, and closes the open elements itself. The
+helpers raise :class:`XMLBreakError` in that case, because the rest of the
+records would be lost without notice.
 """
 
 from __future__ import annotations
 
+import re
+from collections.abc import Iterator
 from typing import Any
+
+# How much of the end of a document is kept to look for the end tag of the root element. lxml reads
+# at most one chunk (32 KB) after this tag, so a whole-document parser always has the tag in here.
+_TAIL_SIZE = 65536
+
+
+class XMLBreakError(ValueError):
+    """An XML document that breaks off before the end of its root element.
+
+    Attributes:
+        root: Root element of the part that was read; None if there is none.
+        open_elements: Elements without an end tag, outermost first. They may be
+            incomplete. Only :func:`safe_parse` sets them.
+    """
+
+    def __init__(self, message: str, root: Any = None, open_elements: list[Any] | None = None):
+        super().__init__(message)
+        self.root = root
+        self.open_elements = open_elements or []
+
+
+class _TailReader:
+    """File-like source for lxml that remembers the end of the data it returned."""
+
+    def __init__(self, source: Any):
+        self._source = source
+        self.tail: Any = b""
+        self.exhausted = False
+
+    def read(self, size: int = -1) -> Any:
+        data = self._source.read(size)
+        if not data:
+            self.exhausted = True
+        elif len(data) >= _TAIL_SIZE or not self.tail:
+            self.tail = data[-_TAIL_SIZE:]
+        else:
+            self.tail = (self.tail + data)[-_TAIL_SIZE:]
+        return data
+
+
+def _qualified_name(elem: Any) -> str:
+    """Name of an element as written in the document (``prefix:local``)."""
+    local = elem.tag.rsplit("}", 1)[-1]
+    return f"{elem.prefix}:{local}" if elem.prefix else local
+
+
+def _tail_tags(tail: Any, root: Any) -> list[str]:
+    """Start and end tags in the last part of a document, the last one possibly cut."""
+    if not isinstance(tail, str):
+        encoding = root.getroottree().docinfo.encoding or "utf-8"
+        if b"\0" in tail:
+            # UTF-16 and UTF-32 (or padding): without the zero bytes, ASCII tag names stay readable.
+            tail = tail.replace(b"\0", b"")
+            encoding = "latin-1"
+        try:
+            tail = tail.decode(encoding, "replace")
+        except LookupError:
+            tail = tail.decode("latin-1")
+    markup = re.sub(r"<!--.*?(?:-->|\Z)|<!\[CDATA\[.*?(?:\]\]>|\Z)|<\?.*?(?:\?>|\Z)", "", tail, flags=re.DOTALL)
+    return re.findall(r"<(?![!?])[^<>]*>?", markup)
+
+
+def _closes(tag: str, elem: Any) -> bool:
+    """Whether ``tag`` is the complete end tag of ``elem``."""
+    return re.fullmatch(rf"</{re.escape(_qualified_name(elem))}\s*>", tag) is not None
+
+
+def _is_complete(root: Any, errors: list[Any], tags: list[str]) -> bool:
+    """Whether a document with mistakes goes on to the end tag of its root element."""
+    types = {e.type_name for e in errors}
+    if "ERR_DOCUMENT_END" in types and any(_closes(tag, root) for tag in tags):
+        # Something else follows the root element.
+        return True
+    # The last end tag can also be that of a nested element with the same name as the root element.
+    # Then the missing end tag is the only mistake in the document.
+    return bool(tags) and _closes(tags[-1], root) and not types <= {"ERR_TAG_NOT_FINISHED", "ERR_DOCUMENT_END"}
+
+
+def _last_branch(root: Any) -> list[Any]:
+    """The root element, its last child, the last child of that one and so on."""
+    branch = [root]
+    while (elem := next(branch[-1].iterchildren("*", reversed=True), None)) is not None:
+        branch.append(elem)
+    return branch
+
+
+def _open_elements(root: Any, tags: list[str]) -> list[Any]:
+    """Elements that have no end tag in a document that breaks off, outermost first."""
+    branch = _last_branch(root)
+    for i, elem in enumerate(branch[1:], start=1):
+        name = re.escape(_qualified_name(elem))
+        own = [tag for tag in tags if re.match(rf"</?{name}(?=[\s/>]|\Z)", tag)]
+        if own and (_closes(own[-1], elem) or own[-1].endswith("/>")):
+            return branch[:i]
+    return branch
+
+
+def _break_message(root: Any, errors: list[Any]) -> str:
+    """Describe where a document breaks off."""
+    message = f"the XML document is truncated or damaged: <{_qualified_name(root)}> is not closed"
+    # libxml2 before 2.14 also reports "Extra content at the end" here, which is misleading.
+    own = [e for e in errors if e.type_name != "ERR_DOCUMENT_END"] or errors
+    if own:
+        message += f" (last error: {own[-1].message}, line {own[-1].line}, column {own[-1].column})"
+    return message
 
 
 def hardened_xml_parser(recover: bool = True) -> Any:
-    """Return an lxml ``XMLParser`` with entity/DTD/network resolution disabled."""
+    """Return an lxml ``XMLParser`` with entity/DTD/network resolution disabled.
+
+    With ``recover=True`` the parser itself does not report a truncated document;
+    :func:`safe_parse` and :func:`safe_iterparse` do.
+    """
     from lxml import etree
 
     return etree.XMLParser(
@@ -25,14 +143,57 @@ def hardened_xml_parser(recover: bool = True) -> Any:
 
 
 def safe_parse(source: Any, recover: bool = True) -> Any:
-    """Parse an XML document with XXE protections enabled."""
+    """Parse an XML document with XXE protections enabled.
+
+    Args:
+        source: Path or file-like object
+        recover: Accept documents with small mistakes. ``recover=False`` makes lxml
+            raise ``XMLSyntaxError`` for any mistake.
+
+    Raises:
+        XMLBreakError: If ``recover`` is set and the document breaks off before the end
+            of its root element, or has no root element.
+    """
     from lxml import etree
 
-    return etree.parse(source, parser=hardened_xml_parser(recover=recover))
+    parser = hardened_xml_parser(recover=recover)
+    if not hasattr(source, "read"):
+        with open(source, "rb") as f:
+            return _parse_stream(etree, f, parser, recover)
+    return _parse_stream(etree, source, parser, recover)
+
+
+def _parse_stream(etree: Any, source: Any, parser: Any, recover: bool) -> Any:
+    reader = _TailReader(source)
+    tree = etree.parse(reader, parser=parser)
+    if not recover:
+        return tree
+    root = tree.getroot()
+    if root is None:
+        raise XMLBreakError("no XML document element")
+    errors = list(parser.error_log.filter_from_fatals())
+    if not errors:
+        return tree
+    tags = _tail_tags(reader.tail, root)
+    if _is_complete(root, errors, tags):
+        return tree
+    raise XMLBreakError(_break_message(root, errors), root=root, open_elements=_open_elements(root, tags))
 
 
 def safe_iterparse(source: Any, events: tuple[str, ...] | None = None, recover: bool = True) -> Any:
-    """Incrementally parse an XML document with XXE protections enabled."""
+    """Incrementally parse an XML document with XXE protections enabled.
+
+    Args:
+        source: Path or file-like object
+        events: lxml event names, ``("end",)`` by default
+        recover: Accept documents with small mistakes. ``recover=False`` makes lxml
+            raise ``XMLSyntaxError`` for any mistake.
+
+    Returns:
+        Iterator of ``(event, element)``. If ``recover`` is set and the document breaks off
+        before the end of its root element, or has no root element, it raises
+        :class:`XMLBreakError` after the last complete element.
+    """
     from lxml import etree
 
     kwargs: dict[str, Any] = {
@@ -44,4 +205,97 @@ def safe_iterparse(source: Any, events: tuple[str, ...] | None = None, recover: 
     }
     if events is not None:
         kwargs["events"] = events
-    return etree.iterparse(source, **kwargs)
+    if not recover:
+        return etree.iterparse(source, **kwargs)
+    return _checked_events(etree, source, kwargs)
+
+
+def _checked_events(etree: Any, source: Any, kwargs: dict[str, Any]) -> Iterator[Any]:
+    """Yield the events of a document and raise where it breaks off."""
+    if not hasattr(source, "read"):
+        with open(source, "rb") as f:
+            yield from _checked_events(etree, f, kwargs)
+        return
+    reader = _TailReader(source)
+    context = etree.iterparse(reader, **kwargs)
+    item: Any = None
+    late: list[Any] = []
+    for item in context:
+        if reader.exhausted:
+            # Elements that no tag has closed, and those that the parser has held back: after
+            # an unescaped "&" it waits for a ";" before it goes on.
+            late = [item, *context]
+            break
+        yield item
+
+    root = context.root
+    if root is None:
+        raise XMLBreakError("no XML document element")
+    errors = list(context.error_log.filter_from_fatals())
+    closed = not late and item is not None and item[1] is root
+    if not errors or closed:
+        yield from late
+        return
+    tags = _tail_tags(reader.tail, root)
+    # An unescaped "<" stops the incremental parser: it ignores the rest of the document.
+    stopped = any(e.type_name == "ERR_NAME_REQUIRED" and e.message.startswith("StartTag") for e in errors)
+    if not stopped and _is_complete(root, errors, tags):
+        yield from late
+        return
+    open_elements = _last_branch(root)
+    if not stopped and any(elem not in open_elements for _event, elem in late):
+        # Some elements were held back, so the last ones can be complete.
+        open_elements = _open_elements(root, tags)
+    yield from [(event, elem) for event, elem in late if elem not in open_elements]
+    raise XMLBreakError(_break_message(root, errors), root=root)
+
+
+def parse_for_reader(reader: Any, source: Any, empty_ok: bool = False) -> tuple[Any, list[Any]]:
+    """Parse a whole document for a reader and apply the reader's ``on_error`` policy.
+
+    Args:
+        reader: ``BaseFileIterable`` that reads the document
+        source: File-like object
+        empty_ok: Accept a source without any data
+
+    Returns:
+        The root element and the elements in which the document breaks off, whose content may
+        be incomplete. With ``on_error="skip"`` or ``"warn"`` the root element is None if
+        nothing could be read; with ``empty_ok`` also if there is no data.
+
+    Raises:
+        FormatParseError: If the document cannot be read completely and the policy is ``"raise"``.
+    """
+    from lxml import etree
+
+    tail_reader = _TailReader(source)
+    try:
+        return safe_parse(tail_reader).getroot(), []
+    except XMLBreakError as e:
+        reader._handle_parse_failure(str(e))
+        return e.root, e.open_elements
+    except (etree.XMLSyntaxError, EOFError) as e:
+        # EOFError: a compressed file is cut.
+        if not (empty_ok and isinstance(e, etree.XMLSyntaxError) and not tail_reader.tail):
+            reader._handle_parse_failure(str(e))
+        return None, []
+
+
+def iterparse_for_reader(reader: Any, source: Any, entry: str | None = None) -> Iterator[Any]:
+    """Yield the complete elements of a document and apply the reader's ``on_error`` policy.
+
+    Args:
+        reader: ``BaseFileIterable`` that reads the document
+        source: File-like object
+        entry: Name of the document inside an archive, for error messages
+
+    Raises:
+        FormatParseError: If the document cannot be read completely and the policy is ``"raise"``.
+    """
+    from lxml import etree
+
+    try:
+        for _event, elem in safe_iterparse(source, events=("end",)):
+            yield elem
+    except (XMLBreakError, etree.XMLSyntaxError, EOFError) as e:
+        reader._handle_parse_failure(f"{entry}: {e}" if entry else str(e))

@@ -5,7 +5,7 @@ from collections import defaultdict
 from typing import Any
 
 from ..base import BaseCodec, BaseFileIterable
-from ..helpers.xmlsec import safe_iterparse
+from ..helpers.xmlsec import iterparse_for_reader
 from ..types import Row
 
 
@@ -162,7 +162,7 @@ class RDFXMLIterable(BaseFileIterable):
         """Reset iterable"""
         super().reset()
         self._root_open = False
-        self.reader = safe_iterparse(self.fobj)
+        self.reader = iterparse_for_reader(self, self.fobj)
         self.pos = 0
 
     @staticmethod
@@ -178,7 +178,7 @@ class RDFXMLIterable(BaseFileIterable):
         row = None
         while not row:
             try:
-                event, elem = next(self.reader)
+                elem = next(self.reader)
                 shorttag = elem.tag.rsplit("}", 1)[-1]
 
                 # Check if this is an RDF Description element

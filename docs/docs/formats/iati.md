@@ -48,6 +48,7 @@ Install with `pip install iterabledata[xml]`.
 
 - **Missing dependency**: optional libraries raise `ImportError` with an install hint (`pip install 'iterabledata[<extra>]'` when an extra exists).
 - **Read-only**: opening with `mode="w"` raises `WriteNotSupportedError` or `ValueError`.
+- **Truncated file**: raises `FormatParseError` after the last complete activity. Use `on_error='skip'` or `'warn'` to get the activities without the exception.
 - **Bad or unsupported input**: may raise `ValueError`, `OSError`, or library-specific errors.
 - See [Troubleshooting](/getting-started/troubleshooting) for decoding, detection, and engine issues.
 

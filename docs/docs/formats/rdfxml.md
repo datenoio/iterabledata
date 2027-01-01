@@ -85,6 +85,7 @@ RDF/XML files can be compressed with all supported codecs:
 - **Write mode**: read-only formats raise `WriteNotSupportedError` or `ValueError` when opened with `mode="w"`.
 - **Bad or unsupported input**: may raise `ValueError`, `OSError`, or library-specific errors.
 - See [Troubleshooting](/getting-started/troubleshooting) for decoding, detection, and engine issues.
+- **Truncated file**: a document that breaks off, for example after an interrupted download, raises `FormatParseError`. Use `on_error='skip'` or `'warn'` to get the records before the break.
 
 ## Related Formats
 

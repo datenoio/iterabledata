@@ -8,6 +8,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Truncated XML-based files raise `FormatParseError`.** A file that breaks off, for example after an
+  interrupted download, gave the records before the break and no error; for some of them the last record
+  was incomplete. This applies to XML, ZIP XML, IATI, RDF/XML, GML, KML, KMZ and GPX.
+  - `on_error="skip"` or `"warn"` gives the complete records before the break, without the incomplete one.
+  - Complete files with small mistakes, such as an unescaped `&` or text after the root element, are read
+    as before.
+  - XML, ZIP XML, IATI and RDF/XML: an unescaped `<` in a text raises too. The parser ignores everything
+    after it, so the rest of the records was lost without an error.
+  - A file without any XML element, such as an error page saved as `.kml`, raises instead of giving no
+    records. So does a truncated compressed file in KML and GPX.
+  - IATI, RDF/XML and GML: an empty or truncated compressed file raises `FormatParseError` instead of
+    `XMLSyntaxError`, `EOFError` or `ReadError`. A KMZ file that is not a valid ZIP raises it instead of a
+    plain `ValueError`.
+- Reading an `.xml` file without `tagname` says that the parameter is required and how to pass it. The
+  message was `'XMLIterable' object has no attribute 'tagname'`, and `on_error="skip"` gave no records.
+
 ## [1.3.0] - 2027-01-01
 
 ### Changed

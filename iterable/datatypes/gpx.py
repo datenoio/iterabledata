@@ -6,7 +6,7 @@ import typing
 from typing import Any
 
 from ..base import BaseFileIterable
-from ..helpers.xmlsec import safe_parse
+from ..helpers.xmlsec import parse_for_reader
 from ..types import Row
 
 try:
@@ -77,11 +77,16 @@ def _point_to_record(elem, point_type: str) -> Row | None:
     return rec
 
 
-def _collect_points(root) -> list[Row]:
-    """Collect all wpt, rtept, trkpt from GPX root into a list of records (namespace-agnostic)."""
+def _collect_points(root, incomplete) -> list[Row]:
+    """Collect all wpt, rtept, trkpt from GPX root into a list of records (namespace-agnostic).
+
+    Elements in ``incomplete`` are left out.
+    """
     records: list[Row] = []
     point_types = (("wpt", "waypoint"), ("rtept", "route"), ("trkpt", "track"))
     for elem in root.iter():
+        if elem in incomplete:
+            continue
         local = _tag_local(elem)
         for tag, ptype in point_types:
             if local == tag:
@@ -129,14 +134,11 @@ class GPXIterable(BaseFileIterable):
             self.iterator = iter(self.records)
             return
 
-        try:
-            if self.fobj is not None and getattr(self.fobj, "seekable", lambda: False)():
-                self.fobj.seek(0)
-            tree = safe_parse(self.fobj)
-            root = tree.getroot()
-            self.records = _collect_points(root)
-        except Exception:
-            self.records = []
+        if self.fobj is not None and getattr(self.fobj, "seekable", lambda: False)():
+            self.fobj.seek(0)
+        root, incomplete = parse_for_reader(self, self.fobj, empty_ok=True)
+        if root is not None:
+            self.records = _collect_points(root, incomplete)
         self.iterator = iter(self.records)
 
     @staticmethod

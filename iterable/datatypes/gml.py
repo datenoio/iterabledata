@@ -7,9 +7,8 @@ from typing import Any
 import lxml.etree as etree
 
 from ..base import BaseCodec, BaseFileIterable
-from ..exceptions import FormatParseError
 from ..helpers.geo import feature_parts
-from ..helpers.xmlsec import safe_parse
+from ..helpers.xmlsec import parse_for_reader
 from ..types import Row
 
 
@@ -296,15 +295,14 @@ class GMLIterable(BaseFileIterable):
         self.pos = 0
 
         if self.mode == "r":
-            # Parse GML document; errors propagate instead of giving an empty result.
-            tree = safe_parse(self.fobj)
-            root = tree.getroot()
-            if root is None:
-                raise FormatParseError(format_id="gml", message="no XML document element", filename=self.filename)
+            # Parse GML document
+            root, incomplete = parse_for_reader(self, self.fobj)
 
             # Common GML namespaces
             ns = {"gml": "http://www.opengis.net/gml/3.2", "gml2": "http://www.opengis.net/gml"}
-            for feature_elem in self._feature_elements(root):
+            for feature_elem in self._feature_elements(root) if root is not None else []:
+                if feature_elem in incomplete:
+                    continue
                 feature = gml_to_geojson(feature_elem, ns)
                 if feature["geometry"] is not None or feature["properties"]:
                     self.features.append(feature)
