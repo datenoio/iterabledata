@@ -46,7 +46,8 @@ pip install iterabledata[duckdb]       # DuckDB engine and .duckdb files
 pip install iterabledata[compression]  # zstd, brotli, lz4, snappy, lzo, 7z
 pip install iterabledata[geospatial]   # GeoJSON, Shapefile, FlatGeobuf, Fiona/GDAL
 pip install iterabledata[cloud]        # s3://, gs://, az:// via fsspec
-pip install iterabledata[db]           # SQL/NoSQL engines and ingest
+pip install iterabledata[db]           # Reading from SQL/NoSQL databases
+pip install iterabledata[db-ingest]    # Writing to databases with ingest.to_db()
 pip install iterabledata[ai]           # LLM documentation generation
 pip install iterabledata[mcp]          # iterable-mcp stdio server
 ```
@@ -64,7 +65,8 @@ pip install iterabledata[mcp]          # iterable-mcp stdio server
 | `geophysical` | SEG-Y, GRIB2, miniSEED |
 | `lakehouse`, `ducklake`, `paimon`, `paimon-row`, `paimon-mosaic`, `paimon-table` | Lakehouse tables and Paimon files |
 | `otlp`, `protobuf` | OpenTelemetry and generic protobuf |
-| `db`, `db-sql`, `db-nosql`, `db-ingest` | Database engines and ingest |
+| `db`, `db-sql`, `db-nosql` | Database engines (reading) |
+| `db-ingest` | Database ingestion (writing): PostgreSQL, MongoDB, MySQL, Elasticsearch, DuckDB |
 | `dataframes`, `pydantic` | pandas/Polars/Dask bridges and typed models |
 | `cloud` | S3, GCS, Azure |
 | `warc`, `dbf`, `graph`, `access`, `ics`, `ldif`, `hocon`, `feed`, `pcap`, `html` | Archives, graphs, Access, vCard/iCal, logs |

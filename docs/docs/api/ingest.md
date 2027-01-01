@@ -208,9 +208,10 @@ result = ingest.to_db(
 
 ### PostgreSQL
 
-- Requires `psycopg[binary]` package
+- Requires `psycopg[binary]` package (psycopg 3). `psycopg2`, which the `db` extra installs for reading, is not used
 - Supports full SQL features
-- Upsert uses `ON CONFLICT` clause
+- Upsert uses `ON CONFLICT` clause, so the table must have a primary key or a unique constraint on the
+  `upsert_key` columns. `create_table=True` does not add one
 - Connection URL format: `postgresql://user:pass@host:port/dbname`
 
 ### SQLite
@@ -343,6 +344,12 @@ pip install pyodbc
 # DuckDB (if not already installed)
 pip install duckdb
 
-# All database dependencies
-pip install iterabledata[db]
+# PostgreSQL, MongoDB, MySQL, Elasticsearch and DuckDB
+pip install 'iterabledata[db-ingest]'
+
+# The same with ClickHouse and Microsoft SQL Server
+pip install 'iterabledata[db-ingest]' clickhouse-connect pyodbc
 ```
+
+SQLite needs no extra packages. The `db` extra is for [reading from databases](/api/database-engines): it has
+other PostgreSQL and MySQL drivers (`psycopg2`, `pymysql`), which `to_db()` does not use.

@@ -15,6 +15,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   an error. Other subclasses of `ZIPSourceWrapper` were affected too.
 - ZIP XML: reading without `tagname` raises `FormatParseError`, which says that the parameter is required. It
   gave no records and no error.
+- **PostgreSQL ingestion works with psycopg 3.** `ingest.to_db(dbtype="postgresql")` always failed with
+  `psycopg is required for PostgreSQL ingestion`, also with `psycopg[binary]` installed, because of an import
+  of `psycopg.pool`, which does not exist. After that, every insert failed on a method that psycopg 3
+  connections do not have.
+  - An upsert of rows with only key columns leaves existing rows as they are. It was a syntax error.
+  - Column and table names can have `%` in them.
+  - The connection is closed when the ingestion fails.
+
+### Documentation
+
+- Database ingestion needs the `db-ingest` extra, not `db`, and `clickhouse-connect` or `pyodbc` for
+  ClickHouse or SQL Server.
 
 ## [1.3.0] - 2027-01-01
 

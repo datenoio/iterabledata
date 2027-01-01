@@ -1,9 +1,10 @@
 """Optional live database ingest integration tests (skipped without services).
 
-These tests exercise ingest→read round-trips for the ClickHouse and MSSQL backends
+These tests exercise ingest→read round-trips for the PostgreSQL, ClickHouse and MSSQL backends
 against real services. They are excluded from the default test run via the
 ``integration`` marker and additionally skip unless the service URLs are provided:
 
+- ``ITERABLE_TEST_POSTGRESQL_URL`` (e.g. ``postgresql://postgres:pass@localhost:5432/postgres``)
 - ``ITERABLE_TEST_CLICKHOUSE_URL`` (e.g. ``clickhouse://default:@localhost:8123/default``)
 - ``ITERABLE_TEST_MSSQL_URL`` (e.g. ``mssql://sa:pass@localhost:1433/master?driver=ODBC+Driver+18+for+SQL+Server``)
 
@@ -20,8 +21,45 @@ import pytest
 from iterable import ingest
 from iterable.helpers.detect import open_iterable
 
+POSTGRESQL_URL = os.environ.get("ITERABLE_TEST_POSTGRESQL_URL")
 CLICKHOUSE_URL = os.environ.get("ITERABLE_TEST_CLICKHOUSE_URL")
 MSSQL_URL = os.environ.get("ITERABLE_TEST_MSSQL_URL")
+
+
+@pytest.mark.integration
+def test_postgresql_ingest_insert_and_upsert():
+    """Ingest into PostgreSQL with create_table, then insert and upsert into a table with a primary key."""
+    if not POSTGRESQL_URL:
+        pytest.skip("ITERABLE_TEST_POSTGRESQL_URL not set")
+    psycopg = pytest.importorskip("psycopg")
+
+    created = f"iterable_ingest_test_{uuid.uuid4().hex[:8]}"
+    keyed = f"{created}_keyed"
+    conn = psycopg.connect(POSTGRESQL_URL, autocommit=True)
+
+    def ingest_rows(rows, table, **kwargs):
+        result = ingest.to_db(rows, db_url=POSTGRESQL_URL, table=table, dbtype="postgresql", **kwargs)
+        assert result.errors == []
+        assert result.rows_inserted == len(rows)
+
+    try:
+        # create_table builds TEXT columns, so values read back as strings
+        ingest_rows([{"id": 1, "50% off": "a"}, {"id": 2, "50% off": None}], created, create_table=True)
+        assert conn.execute(f"SELECT * FROM {created} ORDER BY id").fetchall() == [("1", "a"), ("2", None)]
+
+        conn.execute(f"CREATE TABLE {keyed} (id integer PRIMARY KEY, name text)")
+        ingest_rows([{"id": 1, "name": "Alice"}, {"id": 2, "name": "Bob"}], keyed)
+        ingest_rows([{"id": 2, "name": "Robert"}, {"id": 3, "name": "Eve"}], keyed, mode="upsert", upsert_key="id")
+        ingest_rows([{"id": 3}, {"id": 4}], keyed, mode="upsert", upsert_key="id")
+        assert conn.execute(f"SELECT * FROM {keyed} ORDER BY id").fetchall() == [
+            (1, "Alice"),
+            (2, "Robert"),
+            (3, "Eve"),
+            (4, None),
+        ]
+    finally:
+        conn.execute(f"DROP TABLE IF EXISTS {created}, {keyed}")
+        conn.close()
 
 
 @pytest.mark.integration
