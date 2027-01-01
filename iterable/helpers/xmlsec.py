@@ -37,6 +37,8 @@ _TAIL_SIZE = 65536
 # After an unescaped "&" the incremental parser holds everything back until it finds a ";". This
 # comment at the end of the data releases it and adds no mistake to a complete document.
 _RELEASE = b"<!--;-->"
+# Mistakes after which the incremental parser can take an end tag for that of another element.
+_UNBALANCED = {"ERR_TAG_NAME_MISMATCH", "ERR_GT_REQUIRED"}
 
 # External document type for documents without one. ``load_dtd=False`` keeps lxml from loading it.
 _EXTERNAL_ID = ' SYSTEM "_"'
@@ -726,8 +728,9 @@ def _check_end(
     tags = _tail_tags(reader.tail, root)
     # An unescaped "<" stops the incremental parser: it ignores the rest of the document.
     stopped = any(e.type_name == "ERR_NAME_REQUIRED" and e.message.startswith("StartTag") for e in errors)
-    # If the data was released, only a wrong end tag can leave the root element of a complete document open.
-    unbalanced = not reader.released or any(e.type_name == "ERR_TAG_NAME_MISMATCH" for e in errors)
+    # If the data was released, only a wrong end tag or a start tag with a mistake, such as <b k=1/>, can leave
+    # the root element of a complete document open.
+    unbalanced = not reader.released or any(e.type_name in _UNBALANCED for e in errors)
     if not stopped and unbalanced and _is_complete(root, errors, tags):
         return late, None
     complete: list[Any] = []

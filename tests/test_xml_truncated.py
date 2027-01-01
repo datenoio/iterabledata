@@ -401,6 +401,15 @@ class TestHelpers:
         assert stream_count(data) == (2, None)
         assert document_count(data) == (2, None)
 
+    @pytest.mark.parametrize("tag", ["<b k=1/>", "<b k='1'j='2'/>", "<b/ >", "<b k='a'' />", "<b \x01/>"])
+    def test_start_tag_with_a_mistake(self, tag):
+        """The incremental parser can leave such an element open, and with it the root element."""
+        data = f"<r><i>1</i>{tag}<i>2</i><i>3</i></r>".encode()
+        for parse in (stream_count, document_count):
+            assert parse(data) == (3, None)
+            for size in range(1, len(data)):
+                assert parse(data[:size])[1] is not None, data[:size]
+
     def test_path(self, tmp_path):
         path = tmp_path / "data.xml"
         path.write_bytes(b"<r><i>1</i></r>")
