@@ -62,6 +62,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   archive that started with a directory was read as empty. Writing to `.zip` raises
   `WriteNotSupportedError` instead of `IndexError` and leaves no empty archive behind, and
   `mode="rb"` works.
+- **7z archives can be read.** The codec called a function that py7zr does not have, so every `.7z` file
+  raised an error. It now needs `py7zr>=1.0.0`, works like the ZIP codec, `member` included, and also
+  reads streams and cloud URLs. Writing raises `WriteNotSupportedError`.
 - **`codecargs` apply to streams** opened with a `codec`; they were ignored.
 - **`.osm.pbf` is not opened as a Mapbox Vector Tile.** OpenStreetMap extracts have no reader, so
   they raise `FormatNotSupportedError`. `.pbf` alone is still a vector tile.

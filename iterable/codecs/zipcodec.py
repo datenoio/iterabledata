@@ -1,24 +1,12 @@
 from __future__ import annotations
 
-import posixpath
-import warnings
 import zipfile
 from typing import Any
 
 from ..base import BaseCodec
-from ..exceptions import ReadError, WriteNotSupportedError
+from ..exceptions import WriteNotSupportedError
+from ._archive import select_member
 from ._stream import get_underlying_fileobj
-
-
-def _data_members(archive: zipfile.ZipFile) -> list[str]:
-    """Names of the files in the archive, without directories and macOS metadata."""
-    return [
-        info.filename
-        for info in archive.infolist()
-        if not info.is_dir()
-        and not info.filename.startswith("__MACOSX/")
-        and posixpath.basename(info.filename) != ".DS_Store"
-    ]
 
 
 class ZIPCodec(BaseCodec):
@@ -53,41 +41,13 @@ class ZIPCodec(BaseCodec):
         source = get_underlying_fileobj(self, zipfile.ZipExtFile) or self.filename
         self._archiveobj = zipfile.ZipFile(source, mode=self.mode)
         try:
-            self._fileobj = self._archiveobj.open(self._select_member(), "r")
+            names = [info.filename for info in self._archiveobj.infolist() if not info.is_dir()]
+            self._fileobj = self._archiveobj.open(select_member(self, names, "ZIP"), "r")
         except BaseException:
             self._archiveobj.close()
             self._archiveobj = None
             raise
         return self._fileobj
-
-    def _select_member(self) -> str:
-        """Name of the archive file to read; warns when other files are left unread."""
-        members = _data_members(self._archiveobj)
-        if self.member is not None:
-            chosen = [name for name in members if name == self.member]
-            chosen = chosen or [name for name in members if posixpath.basename(name) == self.member]
-            if len(chosen) != 1:
-                problem = "matches several files" if chosen else "is not in the ZIP archive"
-                raise ReadError(
-                    f"member={self.member!r} {problem}; found: {', '.join(chosen or members) or 'none'}",
-                    filename=self.filename,
-                    error_code="RESOURCE_REQUIREMENT_NOT_MET",
-                )
-            return chosen[0]
-        if not members:
-            raise ReadError(
-                "ZIP archive holds no files", filename=self.filename, error_code="RESOURCE_REQUIREMENT_NOT_MET"
-            )
-        if len(members) > 1 and not self._warned:
-            self._warned = True
-            warnings.warn(
-                f"ZIP archive {self.filename or '<stream>'} holds {len(members)} files; only {members[0]!r} is read. "
-                f"Pass codecargs={{'member': ...}} to read another one: {', '.join(members[1:11])}"
-                + (f" and {len(members) - 11} more" if len(members) > 11 else ""),
-                UserWarning,
-                stacklevel=2,
-            )
-        return members[0]
 
     def close(self) -> None:
         if self._fileobj is not None:

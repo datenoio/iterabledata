@@ -38,7 +38,7 @@ compression = [
     "brotli>=1.0.0",
     "brotli_file>=0.1.0",
     "zstandard>=0.19.0",
-    "py7zr>=0.20.0",
+    "py7zr>=1.0.0",
 ]
 parquet = ["pyarrow>=10.0.0"]
 orc = ["pyorc>=1.6.0"]
@@ -165,7 +165,7 @@ all = [
     "brotli>=1.0.0",
     "brotli_file>=0.1.0",
     "zstandard>=0.19.0",
-    "py7zr>=0.20.0",
+    "py7zr>=1.0.0",
     "pyarrow>=10.0.0",
     "pyorc>=1.6.0",
     "xlrd>=2.0.0",

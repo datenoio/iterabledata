@@ -192,6 +192,14 @@ class TestRead:
         assert read_all("s3://b/" + name) == expected
         assert store.all_closed()
 
+    def test_7z(self, store, tmp_path):
+        py7zr = pytest.importorskip("py7zr", minversion="1.0")
+        with py7zr.SevenZipFile(tmp_path / "x.csv.7z", "w") as archive:
+            archive.write(FIXTURES / "2cols6rows.csv", "2cols6rows.csv")
+        store.objects["s3://b/x.csv.7z"] = (tmp_path / "x.csv.7z").read_bytes()
+        assert read_all("s3://b/x.csv.7z") == read_all(str(FIXTURES / "2cols6rows.csv"))
+        assert store.all_closed()
+
     def test_binary_format_gets_the_stream_itself(self, store):
         pytest.importorskip("pyarrow")
         store.objects["s3://b/x.parquet"] = (FIXTURES / "2cols6rows.parquet").read_bytes()
