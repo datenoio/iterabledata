@@ -177,6 +177,14 @@ class _PrologReader:
         return column - length if line == added_line and column >= added_column + length else column
 
 
+def _content_pattern(text: str) -> re.Pattern[str]:
+    """The fastest pattern that finds what matters for an "&" in ``text``, outside of the document type."""
+    # Looking for one character first is much faster.
+    if ("!" in text and "<!" in text) or ("?" in text and "<?" in text):
+        return _MARKUP
+    return _AMPERSAND
+
+
 def _tag_state(state: str | None, text: str, start: int, end: int) -> str | None:
     """Where the position ``end`` of a document is, if ``state`` is where ``start`` is.
 
@@ -232,6 +240,7 @@ class _ReferenceReader:
         self._tag: str | None = None
         # None before the document type, 1 in it, 2 in its internal part "[...]", 0 after it.
         self._doctype_level: int | None = None
+        self._doctype_start = 0
         # XML declaration and document type, and the entities defined there.
         self._prolog = ""
         self._entities: set[str] | None = None
@@ -285,63 +294,75 @@ class _ReferenceReader:
     def _escape(self, text: str, final: bool) -> str:
         """The next part of the document with each "&" escaped that the parser would leave out."""
         text = self._held + text
-        # Looking for one character first is much faster.
-        has_markup = ("!" in text and "<!" in text) or ("?" in text and "<?" in text)
-        pattern = _MARKUP if has_markup else _AMPERSAND
+        pattern = _content_pattern(text)
         parts = []
         # Up to where the text is in ``parts``, was searched, and ``self._tag`` is right.
         done = position = known = 0
-        doctype_start = 0
         end = len(text)
         while True:
             if self._until:
                 found = text.find(self._until, position)
                 if found < 0:
-                    if not final:
-                        end = max(position, end - len(self._until) + 1)
                     break
                 position = known = found + len(self._until)
                 self._until = ""
             match = (_DOCTYPE_MARKUP if self._doctype_level else pattern).search(text, position)
             if match is None:
-                cut = _CUT_MARKUP.search(text, max(position, end - 8))
-                if cut and not final:
-                    end = cut.start()
                 break
             markup = match[0]
             start, position = match.span()
-            if markup in _MARKUP_END:
-                self._until = _MARKUP_END[markup]
-                self._tag = None
-            elif markup == "&":
-                if not final and end - start <= _MAX_NAME and _CUT_REFERENCE.match(text, start):
+            if markup == "&":
+                if not final and len(text) - start <= _MAX_NAME and _CUT_REFERENCE.match(text, start):
                     end = start
                     break
                 self._tag = _tag_state(self._tag, text, known, start)
                 known = start
                 if not self._is_reference(_REFERENCE.match(text, start)):
-                    parts += [text[done:position], _ESCAPE]
-                    self._move(text[done:position])
-                    self._added_lines.append(self._line)
-                    self._added_columns.append(self._column)
-                    self._column += len(_ESCAPE)
+                    parts.append(self._add_escape(text[done:position]))
                     done = position
-            elif markup == "<!DOCTYPE":
-                if self._doctype_level is None:
-                    self._doctype_level, doctype_start = 1, start
-            elif markup in "[]":
-                self._doctype_level = 2 if markup == "[" else 1
-            elif self._doctype_level == 1:
-                # The ">" at the end of the document type.
-                self._doctype_level, known = 0, position
-                self._prolog += text[doctype_start:position]
+            elif markup in _MARKUP_END:
+                self._until = _MARKUP_END[markup]
+                self._tag = None
+            else:
+                self._read_doctype(text, start, position)
+                known = position
+        if not final:
+            end = min(end, self._cut(text, position))
         if self._doctype_level:
-            self._prolog += text[doctype_start:end]
+            self._prolog += text[self._doctype_start : end]
+            self._doctype_start = 0
         elif not self._until:
             self._tag = _tag_state(self._tag, text, known, end)
         self._move(text[done:end])
         self._held = text[end:]
         return "".join([*parts, text[done:end]])
+
+    def _cut(self, text: str, position: int) -> int:
+        """Where the end of ``text`` starts that can be a part of markup; ``position`` or later."""
+        if self._until:
+            return max(position, len(text) - len(self._until) + 1)
+        match = _CUT_MARKUP.search(text, max(position, len(text) - 8))
+        return match.start() if match else len(text)
+
+    def _read_doctype(self, text: str, start: int, end: int) -> None:
+        """Follow the document type: ``text[start:end]`` is its start, its end or a square bracket."""
+        markup = text[start:end]
+        if markup == "<!DOCTYPE":
+            if self._doctype_level is None:
+                self._doctype_level, self._doctype_start = 1, start
+        elif markup in "[]":
+            self._doctype_level = 2 if markup == "[" else 1
+        elif self._doctype_level == 1:
+            self._doctype_level = 0
+            self._prolog += text[self._doctype_start : end]
+
+    def _add_escape(self, text: str) -> str:
+        """Complete the "&" at the end of ``text`` and remember the position."""
+        self._move(text)
+        self._added_lines.append(self._line)
+        self._added_columns.append(self._column)
+        self._column += len(_ESCAPE)
+        return text + _ESCAPE
 
     def _is_reference(self, match: re.Match[str] | None) -> bool:
         """Whether the parser can read a reference at the current position."""
