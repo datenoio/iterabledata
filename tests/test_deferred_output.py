@@ -193,6 +193,15 @@ class TestOpenOutput:
         output.close()
         assert not new.exists()
 
+    @pytest.mark.parametrize("codec", [None, GZIPCodec])
+    def test_opening_without_an_encoding_keeps_the_file(self, path, codec):
+        """Python 3.10 asks for the file descriptor to find the encoding."""
+        source = {"codec": codec(str(path), mode="wb")} if codec else {"filename": str(path)}
+        output = JSONLinesIterable(**source, mode="w", encoding=None)
+        assert path.read_bytes() == OLD
+        output._discard_output()
+        assert path.read_bytes() == OLD
+
     def test_discard_after_a_write_is_too_late(self, path):
         with open_output(str(path), "wb") as output:
             output.write(b"new")

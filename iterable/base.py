@@ -15,7 +15,7 @@ from .codec_base import BaseCodec
 from .dataframe_adapters import iterable_to_dask, iterable_to_pandas, iterable_to_polars
 from .exceptions import ReadError, WriteNotSupportedError
 from .helpers.debug import file_io_logger, is_debug_enabled
-from .helpers.output import commit_output, discard_output, open_output
+from .helpers.output import commit_output, discard_output, open_output, text_encoding
 from .helpers.read_ahead import ReadAheadBuffer
 from .helpers.validation import ValidationHook, apply_validation_hooks
 from .types import ErrorLogWriter, Row
@@ -384,13 +384,14 @@ class BaseFileIterable(BaseIterable):
         codec = self.codec
         if codec is None:
             raise ValueError("Cannot open a codec text stream: no codec is set")
+        encoding = text_encoding(self.encoding)
         if self.text_newline is None:
-            return codec.textIO(encoding=self.encoding)
+            return codec.textIO(encoding=encoding)
         try:
-            return codec.textIO(encoding=self.encoding, newline=self.text_newline)
+            return codec.textIO(encoding=encoding, newline=self.text_newline)
         except TypeError:
             # Third-party codecs written against the older ``textIO(encoding)`` signature.
-            return codec.textIO(encoding=self.encoding)
+            return codec.textIO(encoding=encoding)
 
     def _init_error_handling(self, options: dict[str, Any]) -> None:
         """Initialize error handling configuration.

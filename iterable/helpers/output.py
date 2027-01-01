@@ -7,6 +7,7 @@ abandoned, as in ``pipeline(atomic=True)``, has already destroyed what it was go
 from __future__ import annotations
 
 import io
+import locale
 import os
 import stat
 import typing
@@ -102,6 +103,14 @@ class OutputFile(io.FileIO):
             pass
 
 
+def text_encoding(encoding: str | None) -> str:
+    """The encoding that ``open()`` uses for ``encoding``, which is never None.
+
+    Python 3.10 looks for a missing encoding with ``fileno()``, and that empties an ``OutputFile``.
+    """
+    return encoding or locale.getpreferredencoding(False)
+
+
 def open_output(path: str, mode: str, encoding: str | None = None, newline: str | None = None) -> typing.IO[Any]:
     """``open()`` for mode ``w`` or ``wb`` that empties an existing file only when it is written to.
 
@@ -114,7 +123,7 @@ def open_output(path: str, mode: str, encoding: str | None = None, newline: str 
     if mode == "wb":
         return buffered
     try:
-        text = io.TextIOWrapper(buffered, encoding=encoding, newline=newline)
+        text = io.TextIOWrapper(buffered, encoding=text_encoding(encoding), newline=newline)
     except Exception:
         raw.discard()
         buffered.close()
