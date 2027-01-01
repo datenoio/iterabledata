@@ -26,6 +26,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Files named `*.sdmx.json` open with the SDMX reader instead of the JSON reader, and `bulk_convert()`
   removes `.sdmx.json` and `.sdmx.xml` whole from the output name.
 
+### Fixed
+
+- **ZIP XML: files without records no longer end the reading.** When a file in the archive, other than the
+  first one, had no element with the name in `tagname`, the records of all files after it were lost without
+  an error. Other subclasses of `ZIPSourceWrapper` were affected too.
+- ZIP XML: reading without `tagname` raises `FormatParseError`, which says that the parameter is required. It
+  gave no records and no error.
+
 ## [1.3.0] - 2027-01-01
 
 ### Changed
