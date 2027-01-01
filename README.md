@@ -259,7 +259,7 @@ See the [formats documentation](https://datenoio.github.io/iterabledata/formats/
 - **ZStandard** (.zst, .zstd)
 - **Snappy** (.snappy, .sz) — streaming decompression for framed files
 - **LZO** (.lzo, .lzop) — streaming decompression with legacy blob fallback
-- **7z** (.7z; requires `py7zr` via `iterabledata[compression]`)
+- **7z** (.7z, read only; requires `py7zr` via `iterabledata[compression]`)
 
 ## Requirements
 
@@ -1370,7 +1370,7 @@ Execute a data processing pipeline.
 - `debug` (bool): Raise exceptions instead of catching them
 - `batch_size` (int): Number of records to batch before writing
 - `progress` (callable | None): Optional callback function for progress updates
-- `atomic` (bool): Use atomic writes if destination is a file
+- `atomic` (bool): Use atomic writes if destination is a file, compressed or not
 
 **Returns:** `PipelineResult` object with:
 

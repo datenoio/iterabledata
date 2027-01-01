@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import typing
 from typing import Any
 
@@ -141,6 +142,28 @@ class LIBSVMIterable(BaseFileIterable):
 
         return {self.label_key: label, self.features_key: features}
 
+    def _features(self, record: dict) -> Any:
+        """Features of a record, also of one that conversion to a flat format has flattened"""
+        features = record.get(self.features_key, record.get("features"))
+        if features is None:
+            prefix = f"{self.features_key}."
+            columns = [key for key in record if isinstance(key, str) and key.startswith(prefix)]
+            return {key[len(prefix) :]: record[key] for key in columns} if columns else None
+        return json.loads(features) if isinstance(features, str) else features
+
+    def _number(self, value: Any, number_type: type[int] | type[float]) -> str:
+        """Text of a label, a feature index or a value, which are read back as numbers"""
+        text = str(int(value)) if isinstance(value, bool) else str(value).strip()
+        try:
+            number_type(text)
+        except ValueError as e:
+            raise WriteError(
+                f"LIBSVM labels, feature indexes and values are numbers, got {value!r}",
+                filename=self.filename,
+                error_code="INVALID_VALUE",
+            ) from e
+        return text
+
     def _format_line(self, record: dict) -> str:
         """
         Format a record as a LIBSVM line.
@@ -151,23 +174,29 @@ class LIBSVMIterable(BaseFileIterable):
         Returns:
             str: LIBSVM format line
         """
-        # Get label
-        label = record.get(self.label_key, record.get("label", 0))
-
-        # Get features
-        features = record.get(self.features_key, record.get("features", {}))
+        label = record.get(self.label_key, record.get("label"))
+        features = self._features(record)
+        if label is None or features is None:
+            raise WriteError(
+                f"LIBSVM rows need {self.label_key!r} and {self.features_key!r}, "
+                f"got a record with the keys {list(record)}",
+                filename=self.filename,
+                error_code="INVALID_VALUE",
+            )
 
         # Format features as index:value pairs, sorted by index
         feature_parts = []
         if isinstance(features, dict):
-            for index in sorted(features.keys()):
-                value = features[index]
-                feature_parts.append(f"{index}:{value}")
+            indexes = {self._number(index, int): value for index, value in features.items()}
+            for index in sorted(indexes, key=int):
+                value = indexes[index]
+                if value is not None:  # A missing feature is left out (sparse format)
+                    feature_parts.append(f"{index}:{self._number(value, float)}")
         elif isinstance(features, (list, tuple)):
             # If features is a list/tuple, use 1-based indexing
             for i, value in enumerate(features, start=1):
-                if value != 0:  # Only include non-zero features (sparse format)
-                    feature_parts.append(f"{i}:{value}")
+                if value is not None and value != 0:  # Only include non-zero features (sparse format)
+                    feature_parts.append(f"{i}:{self._number(value, float)}")
         else:
             raise WriteError(
                 f"Features must be dict, list, or tuple, got {type(features)}",
@@ -176,7 +205,7 @@ class LIBSVMIterable(BaseFileIterable):
             )
 
         # Combine label and features
-        line_parts = [str(label)] + feature_parts
+        line_parts = [self._number(label, float)] + feature_parts
         return " ".join(line_parts)
 
     def read(self, skip_empty: bool = True) -> dict:

@@ -69,6 +69,8 @@ with open_iterable("protein.pdb", iterableargs={"model": 1}) as source:
 
 ## Limitations
 
+- **Writing**: a record without `x`, `y` or `z`, and a value that does not fit in its column (for example
+  a `name` of more than 4 characters or a `serial` above 99999), raise `WriteError`.
 - **Classic fixed-column layout**: stdlib-only support for traditional PDB records; mmCIF-style files belong to the [CIF](/formats/cif) format.
 - Numeric fields that fail to parse fall back to defaults rather than raising.
 

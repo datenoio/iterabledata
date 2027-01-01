@@ -6,6 +6,8 @@ import typing
 from typing import Any
 
 from ..base import BaseCodec, BaseFileIterable
+from ..exceptions import WriteError
+from ..helpers.utils import checked_text
 from ..types import Row
 
 
@@ -164,37 +166,53 @@ class PDBIterable(BaseFileIterable):
         for record in records:
             self.fobj.write(self._format_atom_line(record))
 
-    @staticmethod
-    def _format_atom_line(record: Row) -> str:
+    def _column(self, field: str, value: Any, width: int) -> str:
+        """Text of a fixed-width column, which cannot be longer than ``width``"""
+        text = checked_text(value, f"PDB value of {field!r}", "\n\r", self.filename)
+        if len(text) > width:
+            raise WriteError(
+                f"PDB value of {field!r} has more than {width} characters: {text[:100]!r}",
+                filename=self.filename,
+                error_code="INVALID_VALUE",
+            )
+        return text
+
+    def _format_atom_line(self, record: Row) -> str:
+        missing = [axis for axis in ("x", "y", "z") if record.get(axis) is None]
+        if missing:
+            raise WriteError(
+                f"PDB atoms need the coordinates 'x', 'y' and 'z': {missing} missing in a record "
+                f"with the keys {list(record)}",
+                filename=self.filename,
+                error_code="INVALID_VALUE",
+            )
         record_type = str(record.get("record_type", "ATOM"))
         if record_type not in ("ATOM", "HETATM"):
             record_type = "ATOM"
-        serial = int(record.get("serial") or 0)
-        name = str(record.get("name") or "CA")
+        serial = self._column("serial", int(record.get("serial") or 0), 5)
+        name = self._column("name", record.get("name") or "CA", 4)
         # Atom name: right-align in 4 cols if length < 4 and no leading space convention
         if len(name) < 4:
-            name_field = f" {name:<3}"[:4]
+            name_field = f" {name:<3}"
         else:
-            name_field = f"{name:4}"[:4]
-        res_name = f"{str(record.get('resName') or 'UNK'):>3}"[:3]
-        chain = str(record.get("chainID") or "A")[:1]
-        res_seq = int(record.get("resSeq") or 1)
-        x = float(record.get("x") or 0.0)
-        y = float(record.get("y") or 0.0)
-        z = float(record.get("z") or 0.0)
-        element = str(record.get("element") or "")[:2]
+            name_field = name
+        res_name = self._column("resName", record.get("resName") or "UNK", 3)
+        chain = self._column("chainID", record.get("chainID") or "A", 1)
+        res_seq = self._column("resSeq", int(record.get("resSeq") or 1), 4)
+        x, y, z = (self._column(axis, f"{float(record[axis]):.3f}", 8) for axis in ("x", "y", "z"))
+        element = self._column("element", record.get("element") or "", 2)
         # Classic PDB fixed-width ATOM line
         line = (
             f"{record_type:<6}"
-            f"{serial:5d} "
+            f"{serial:>5} "
             f"{name_field}"
             f" "
-            f"{res_name}"
+            f"{res_name:>3}"
             f" "
             f"{chain}"
-            f"{res_seq:4d}"
+            f"{res_seq:>4}"
             f"    "
-            f"{x:8.3f}{y:8.3f}{z:8.3f}"
+            f"{x:>8}{y:>8}{z:>8}"
             f"{1.00:6.2f}{0.00:6.2f}"
             f"          "
             f"{element:>2}"

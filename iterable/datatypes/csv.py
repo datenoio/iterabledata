@@ -16,6 +16,7 @@ import chardet
 
 from ..base import DEFAULT_BULK_NUMBER, ITERABLE_TYPE_CODEC, ITERABLE_TYPE_FILE, BaseCodec, BaseFileIterable
 from ..exceptions import FormatParseError
+from ..helpers.output import open_output
 from ..helpers.utils import rowincount
 from ..types import Row
 
@@ -523,7 +524,8 @@ class CSVIterable(BaseFileIterable):
             self.reader = _DictRowReader(fobj, fieldnames=self.keys, **self._dialect())
         if self.mode in ["w", "wr"] and self.keys is not None:
             self.writer = _DictRowWriter(fobj, fieldnames=self.keys, **self._dialect())
-            self.writer.writeheader()
+            if not self._output_started(fobj):
+                self.writer.writeheader()
         else:
             self.writer = None
 
@@ -540,7 +542,7 @@ class CSVIterable(BaseFileIterable):
             self._closed = False
             if self.filename is None:
                 raise ValueError("Cannot open file: filename is None")
-            self.fobj = open(self.filename, self.mode, encoding=self.encoding, newline="")
+            self.fobj = open_output(self.filename, self.mode, encoding=self.encoding, newline="")
             return self.fobj
         return super().open()
 

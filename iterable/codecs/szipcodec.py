@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from ..base import BaseCodec
+from ..exceptions import WriteNotSupportedError
 
 try:
     import py7zr
@@ -31,6 +32,9 @@ class SZipCodec(BaseCodec):
         super().__init__(filename, mode=mode, open_it=open_it, options=options)
 
     def open(self):
+        if "r" not in self.mode:
+            # Checked before the archive is opened, which would empty an existing one.
+            raise WriteNotSupportedError("7z", "7z archives can only be read")
         if not HAS_PY7ZR or py7zr is None:
             raise ImportError(
                 "7z support requires py7zr. Install with: pip install iterabledata[compression] or pip install py7zr"

@@ -109,11 +109,11 @@ class NQuadsIterable(NTriplesIterable):
                 return  # Don't write invalid row
             record = validated
 
-        subject = record.get("subject", record.get("subject_value", ""))
+        subject = self._required_term(record, "subject")
         subject_type = record.get("subject_type", "uri")
-        predicate = record.get("predicate", record.get("predicate_value", ""))
+        predicate = self._required_term(record, "predicate")
         predicate_type = record.get("predicate_type", "uri")
-        obj = record.get("object", record.get("object_value", ""))
+        obj = self._required_term(record, "object")
         obj_type = record.get("object_type", "literal")
         obj_datatype = record.get("object_datatype")
         obj_language = record.get("object_language")

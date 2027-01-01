@@ -7,6 +7,7 @@ from typing import Any
 import lxml.etree as etree
 
 from ..base import BaseCodec, BaseFileIterable
+from ..helpers.geo import feature_parts
 from ..helpers.xmlsec import safe_parse
 from ..types import Row
 
@@ -159,7 +160,7 @@ def _add_extended_data(placemark, ns, properties):
         if key not in ["name", "description"]:
             data = etree.SubElement(extended_data, "{" + ns + "}Data", name=str(key))
             value_elem = etree.SubElement(data, "{" + ns + "}value")
-            value_elem.text = str(value)
+            value_elem.text = "" if value is None else str(value)
 
 
 class KMLIterable(BaseFileIterable):
@@ -243,31 +244,27 @@ class KMLIterable(BaseFileIterable):
                 return  # Don't write invalid row
             record = validated
 
-        # Convert GeoJSON-like feature to KML Placemark
-        if "type" not in record or record["type"] != "Feature":
-            # Assume it's a feature if it has geometry
-            if "geometry" in record:
-                record = {"type": "Feature", "properties": record.get("properties", {}), "geometry": record["geometry"]}
+        properties, geometry = feature_parts(record, _KML_GEOMETRY_WRITERS, "KML", self.filename)
 
         # Create Placemark element with namespace
         ns = "http://www.opengis.net/kml/2.2"
         placemark = etree.Element("{" + ns + "}Placemark")
 
         # Add name
-        if "name" in record.get("properties", {}):
+        if properties.get("name") is not None:
             name_elem = etree.SubElement(placemark, "{" + ns + "}name")
-            name_elem.text = str(record["properties"]["name"])
+            name_elem.text = str(properties["name"])
 
         # Add description
-        if "description" in record.get("properties", {}):
+        if properties.get("description") is not None:
             desc_elem = etree.SubElement(placemark, "{" + ns + "}description")
-            desc_elem.text = str(record["properties"]["description"])
+            desc_elem.text = str(properties["description"])
 
         # Add geometry
-        _add_geometry(placemark, ns, record.get("geometry", {}))
+        _add_geometry(placemark, ns, geometry)
 
         # Add ExtendedData for other properties
-        _add_extended_data(placemark, ns, record.get("properties"))
+        _add_extended_data(placemark, ns, properties)
 
         # Write to file
         if not hasattr(self, "root_written"):
@@ -290,7 +287,7 @@ class KMLIterable(BaseFileIterable):
 
     def close(self):
         """Close file and write KML footer if writing"""
-        if self.mode in ["w", "wr"] and hasattr(self, "root_written"):
+        if self.mode in ["w", "wr"] and hasattr(self, "root_written") and self.fobj is not None:
             footer = "</Document>\n</kml>\n"
             self.fobj.write(footer.encode("utf-8") if self.binary else footer)
         super().close()

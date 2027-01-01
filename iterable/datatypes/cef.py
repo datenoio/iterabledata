@@ -3,10 +3,10 @@ from __future__ import annotations
 import re
 import typing
 from typing import Any
-from urllib.parse import unquote
 
 from ..base import BaseCodec, BaseFileIterable
-from ..helpers.utils import rowincount
+from ..exceptions import WriteError
+from ..helpers.utils import checked_text, rowincount
 from ..types import Row
 
 _CEF_HEADER_FIELDS = (
@@ -18,69 +18,45 @@ _CEF_HEADER_FIELDS = (
     "name",
     "severity",
 )
+_HEADER_DEFAULTS = {"cef_version": "0", "severity": "0"}
+
+
+# An escaped character, which is skipped as a pair, or the end of a header field.
+_HEADER_TOKEN = re.compile(r"\\.|\|")
+# Key of an extension field. Values are not quoted and may hold spaces, so a value ends where
+# the next ``key=`` begins. ``=`` inside a value is escaped and does not follow a key directly.
+_EXTENSION_KEY = re.compile(r"(?:^|(?<=\s))([\w.\-\[\]]+)=")
+_ESCAPED = re.compile(r"\\(.)")
+_HEADER_ESCAPES = {"\\": "\\", "|": "|", "=": "="}
+_EXTENSION_ESCAPES = {**_HEADER_ESCAPES, " ": " ", "n": "\n", "r": "\r", "t": "\t"}
+
+
+def _unescape(value: str, escapes: dict[str, str]) -> str:
+    """Replace escape sequences; a backslash before any other character is kept."""
+    if "\\" not in value:
+        return value
+    return _ESCAPED.sub(lambda match: escapes.get(match[1], match[0]), value)
 
 
 def _split_cef_parts(line: str) -> list[str]:
-    """Split a CEF line by pipes, honoring backslash-escaped pipes."""
-    parts = []
-    current = ""
-    escape_next = False
-    for char in line:
-        if escape_next:
-            current += char
-            escape_next = False
-        elif char == "\\":
-            escape_next = True
-        elif char == "|" and not escape_next:
-            parts.append(current)
-            current = ""
-        else:
-            current += char
-    if current:
-        parts.append(current)
-    return parts
-
-
-def _unescape_cef_value(value: str) -> str:
-    """Unescape and URL-decode a CEF extension value."""
-    value = value.replace("\\=", "=").replace("\\ ", " ").replace("\\n", "\n").replace("\\r", "\r").replace("\\t", "\t")
-    # URL decode
-    try:
-        value = unquote(value)
-    except Exception:
-        pass
-    return value
+    """Split a CEF line into up to seven header fields and the extension, which stays escaped."""
+    parts: list[str] = []
+    start = 0
+    for token in _HEADER_TOKEN.finditer(line):
+        if token[0] == "|":
+            parts.append(_unescape(line[start : token.start()], _HEADER_ESCAPES))
+            start = token.end()
+            if len(parts) == len(_CEF_HEADER_FIELDS):
+                return [*parts, line[start:]]
+    return [*parts, _unescape(line[start:], _HEADER_ESCAPES)]
 
 
 def _parse_cef_extension(extension: str, result: dict) -> None:
-    """Parse CEF extension key=value pairs into result (space-separated).
-
-    Handles escaped spaces and equals signs.
-    """
-    ext_parts = re.split(r"(?<!\\)=", extension)
-    i = 0
-    while i < len(ext_parts) - 1:
-        key = ext_parts[i].strip().replace("\\=", "=").replace("\\ ", " ")
-
-        # Find the end of this value (next space that's not escaped, or end)
-        # For simplicity, we'll split by spaces and reconstruct
-        value_parts = []
-        for j in range(i + 1, len(ext_parts)):
-            if j == i + 1:
-                value_parts.append(ext_parts[j])
-            else:
-                # Check if this starts a new key (has space before =)
-                if " " in ext_parts[j]:
-                    space_idx = ext_parts[j].index(" ")
-                    value_parts.append(ext_parts[j][:space_idx])
-                    ext_parts[j] = ext_parts[j][space_idx + 1 :]
-                    break
-                else:
-                    value_parts.append(ext_parts[j])
-
-        value = "=".join(value_parts).strip()
-        result[key] = _unescape_cef_value(value)
-        i += len(value_parts)
+    """Parse the ``key=value`` pairs of a CEF extension into ``result``."""
+    keys = list(_EXTENSION_KEY.finditer(extension))
+    ends = [key.start() for key in keys[1:]] + [len(extension)]
+    for key, end in zip(keys, ends, strict=False):
+        result[key[1]] = _unescape(extension[key.end() : end].strip(), _EXTENSION_ESCAPES)
 
 
 class CEFIterable(BaseFileIterable):
@@ -172,17 +148,32 @@ class CEFIterable(BaseFileIterable):
             self.pos += 1
             return result
 
-    def _escape_cef_value(self, value: str) -> str:
-        """Escape CEF value"""
+    def _escape_header(self, field: str, value: Any) -> str:
+        """Escape a header field, which cannot hold a line break"""
+        text = checked_text(value, f"CEF header field {field!r}", "\n\r", self.filename)
+        return text.replace("\\", "\\\\").replace("|", "\\|")
+
+    def _escape_cef_value(self, value: Any) -> str:
+        """Escape the value of an extension field"""
         return (
             str(value)
             .replace("\\", "\\\\")
-            .replace("|", "\\|")
             .replace("=", "\\=")
             .replace("\n", "\\n")
             .replace("\r", "\\r")
             .replace("\t", "\\t")
         )
+
+    def _format_extension_field(self, key: Any, value: Any) -> str:
+        """Format ``key=value``; raises for a key that would not be read back as one"""
+        name = str(key)
+        if _EXTENSION_KEY.fullmatch(f"{name}=") is None:
+            raise WriteError(
+                f"CEF extension keys can hold letters, digits and '_.-[]' only, got {name!r}",
+                filename=self.filename,
+                error_code="INVALID_VALUE",
+            )
+        return f"{name}={self._escape_cef_value(value)}"
 
     def write(self, record: Row) -> None:
         """Write single CEF record"""
@@ -193,36 +184,20 @@ class CEFIterable(BaseFileIterable):
                 return  # Don't write invalid row
             record = validated
 
-        # Build CEF line
-        parts = []
-
         # Standard CEF fields
-        parts.append(str(record.get("cef_version", "0")))
-        parts.append(str(record.get("device_vendor", "-")))
-        parts.append(str(record.get("device_product", "-")))
-        parts.append(str(record.get("device_version", "-")))
-        parts.append(str(record.get("signature_id", "-")))
-        parts.append(str(record.get("name", "-")))
-        parts.append(str(record.get("severity", "0")))
+        parts = []
+        for field in _CEF_HEADER_FIELDS:
+            value = record.get(field)
+            parts.append(_HEADER_DEFAULTS.get(field, "-") if value is None else self._escape_header(field, value))
 
-        # Build extension
-        extension_parts = []
-        for key, value in record.items():
-            if key not in [
-                "cef_version",
-                "device_vendor",
-                "device_product",
-                "device_version",
-                "signature_id",
-                "name",
-                "severity",
-            ]:
-                escaped_key = self._escape_cef_value(key)
-                escaped_value = self._escape_cef_value(value)
-                extension_parts.append(f"{escaped_key}={escaped_value}")
-
-        if extension_parts:
-            parts.append(" ".join(extension_parts))
+        # CEF has no null: a field without a value is left out
+        extension = [
+            self._format_extension_field(key, value)
+            for key, value in record.items()
+            if key not in _CEF_HEADER_FIELDS and value is not None
+        ]
+        if extension:
+            parts.append(" ".join(extension))
 
         line = "CEF:" + "|".join(parts) + "\n"
         self.fobj.write(line)

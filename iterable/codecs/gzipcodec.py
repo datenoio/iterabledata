@@ -6,7 +6,7 @@ import os
 from typing import IO, Any
 
 from ..base import BaseCodec
-from ._stream import get_underlying_fileobj
+from ._stream import close_base_file, get_underlying_fileobj
 from .profiles import profile_options, resolve_profile
 
 GZIP_BACKENDS = ("auto", "stdlib", "isal")
@@ -93,9 +93,12 @@ class GZIPCodec(BaseCodec):
         return self._fileobj
 
     def close(self) -> None:
-        if self._fileobj is not None:
-            self._fileobj.close()
-            self._fileobj = None
+        try:
+            if self._fileobj is not None:
+                self._fileobj.close()
+                self._fileobj = None
+        finally:
+            close_base_file(self)
 
     @staticmethod
     def id():

@@ -20,7 +20,7 @@ import struct
 import typing
 
 from ..base import BaseCodec
-from ._stream import get_underlying_fileobj, keep_original_fileobj
+from ._stream import close_base_file, get_underlying_fileobj, keep_original_fileobj
 from .profiles import profile_options, resolve_profile
 
 try:
@@ -179,10 +179,13 @@ class LZOCodec(BaseCodec):
         return self._fileobj
 
     def close(self) -> None:
-        if getattr(self, "_fileobj", None) is not None:
-            if not getattr(self._fileobj, "closed", False):
-                self._fileobj.close()
-            self._fileobj = None
+        try:
+            if getattr(self, "_fileobj", None) is not None:
+                if not getattr(self._fileobj, "closed", False):
+                    self._fileobj.close()
+                self._fileobj = None
+        finally:
+            close_base_file(self)
 
     def reset(self):
         """Reset by closing and reopening the underlying file."""

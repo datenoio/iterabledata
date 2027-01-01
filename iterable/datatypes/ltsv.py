@@ -5,7 +5,7 @@ import typing
 from typing import Any
 
 from ..base import BaseCodec, BaseFileIterable
-from ..helpers.utils import rowincount
+from ..helpers.utils import checked_text, rowincount
 from ..types import Row
 
 DEFAULT_ENCODING = "utf8"
@@ -161,15 +161,16 @@ class LTSVIterable(BaseFileIterable):
 
         Returns:
             LTSV formatted line string
+
+        Raises:
+            WriteError: For text with a tab or a line break, which LTSV cannot quote or escape
         """
         fields = []
         for key, value in record.items():
             # Convert value to string, handle None
-            if value is None:
-                value = ""
-            else:
-                value = str(value)
-            fields.append(f"{key}:{value}")
+            label = checked_text(key, "An LTSV label", ":\t\n\r", self.filename)
+            text = "" if value is None else checked_text(value, f"LTSV value of {label!r}", "\t\n\r", self.filename)
+            fields.append(f"{label}:{text}")
 
         return "\t".join(fields) + "\n"
 

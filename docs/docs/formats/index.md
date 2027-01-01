@@ -192,7 +192,7 @@ Most file-based formats can be used with compression codecs (directory stores, d
 - **ZStandard** (`.zst`, `.zstd`)
 - **Snappy** (`.snappy`, `.sz`)
 - **LZO** (`.lzo`, `.lzop`)
-- **7-Zip** (`.7z`)
+- **7-Zip** (`.7z`, read only)
 
 ## Format Characteristics
 
