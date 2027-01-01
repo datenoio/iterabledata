@@ -56,9 +56,10 @@ class _TailReader:
     def read(self, size: int = -1) -> Any:
         data = self._source.read(size)
         if not data:
-            # Not in a tag that is cut, because the comment would end it, and not in UTF-16.
+            # Not in a tag or comment that is cut, because the added one would end it, and not in UTF-16.
             if self.release and not self.released and b"\0" not in self.tail:
-                if self.tail.rfind(b">") > self.tail.rfind(b"<"):
+                end = self.tail.rfind(b">")
+                if end > self.tail.rfind(b"<") and self.tail.rfind(b"-->") >= self.tail.rfind(b"<!--"):
                     self.released = True
                     return _RELEASE
             self.exhausted = True
@@ -146,13 +147,18 @@ def _open_elements(root: Any, tags: list[str]) -> list[Any]:
     return branch[: max(1, len(branch) - _closed_by_last_tags(tags))]
 
 
-def _break_message(root: Any, errors: list[Any]) -> str:
-    """Describe where a document breaks off."""
+def _break_message(root: Any, errors: list[Any], released: bool = False) -> str:
+    """Describe where a document breaks off. ``released``: whether the data ended with ``_RELEASE``."""
     message = f"the XML document is truncated or damaged: <{_qualified_name(root)}> is not closed"
     # libxml2 2.9 also reports "Extra content at the end" here, which is misleading.
     own = [e for e in errors if e.type_name != "ERR_DOCUMENT_END"] or errors
     if own:
-        message += f" (last error: {own[-1].message}, line {own[-1].line}, column {own[-1].column})"
+        last = own[-1]
+        column = last.column
+        if released and last.type_name in {"ERR_TAG_NOT_FINISHED", "ERR_DOCUMENT_END"}:
+            # The parser reports these at the end of the data, which is after the added comment.
+            column -= len(_RELEASE)
+        message += f" (last error: {last.message}, line {last.line}, column {column})"
     return message
 
 
@@ -289,7 +295,7 @@ def _checked_events(etree: Any, source: Any, kwargs: dict[str, Any]) -> Iterator
         # Some elements can be complete, because the parser has held them back.
         open_elements = _last_branch(root) if stopped else _open_elements(root, tags)
         yield from [(event, elem) for event, elem in late if elem not in open_elements]
-    raise XMLBreakError(_break_message(root, errors), root=root)
+    raise XMLBreakError(_break_message(root, errors, reader.released), root=root)
 
 
 def parse_for_reader(reader: Any, source: Any, empty_ok: bool = False) -> tuple[Any, list[Any]]:

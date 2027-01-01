@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gzip
 import io
+import re
 import warnings
 import zipfile
 
@@ -378,6 +379,19 @@ class TestHelpers:
         for end in (b"", b"\n<!-- end -->", b"junk"):
             list(safe_iterparse(io.BytesIO(data + end)))
             safe_parse(io.BytesIO(data + end))
+
+    @pytest.mark.parametrize("text", [b"1", b"a & b", b"<!-- a > b -->", b"<![CDATA[a > b]]>", b"\n"])
+    def test_error_position_is_in_the_document(self, text):
+        data = b"<r><i>1</i>\n<i>" + text + b"</i><i>2</i></r>"
+        for size in range(1, len(data)):
+            for parse in (lambda source: list(safe_iterparse(source)), safe_parse):
+                with pytest.raises(XMLBreakError) as excinfo:
+                    parse(io.BytesIO(data[:size]))
+                position = re.search(r"line (\d+), column (\d+)\)$", str(excinfo.value))
+                if position:
+                    line, column = map(int, position.groups())
+                    lines = data[:size].split(b"\n")
+                    assert column <= len(lines[line - 1]) + 1, data[:size]
 
     def test_start_events_of_a_complete_document(self):
         events = safe_iterparse(io.BytesIO(b"<r><i>1</i></r>"), events=("start",))
