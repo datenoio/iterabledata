@@ -1,11 +1,66 @@
 from __future__ import annotations
 
+import re
 import typing
 from typing import Any
 
 from ..base import BaseCodec, BaseFileIterable
 from ..helpers.utils import rowincount
 from ..types import Row
+
+# A term: a run of characters up to a space or tab that is not escaped and not inside double
+# quotes. An unclosed quote runs to the end of the line.
+_TERM_RE = re.compile(r'(?:[^ \t"\\]+|\\.?|"[^"\\]*(?:\\.[^"\\]*)*(?:"|\\?\Z))+', re.DOTALL)
+
+# A quoted literal up to its closing quote. Backslashes pair with the next character, so the
+# quote after an escaped backslash closes the literal.
+_LITERAL_RE = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"', re.DOTALL)
+
+_CODE_POINT_RE = re.compile(r"\\(?:u([0-9A-Fa-f]{4})|U([0-9A-Fa-f]{8}))")
+_IRI_FORBIDDEN = frozenset(map(chr, range(0x21))) | frozenset('<>"{}|^`\\')
+
+
+def _decode_code_point(match: re.Match[str]) -> str:
+    """Character of a code point escape; surrogates and values beyond Unicode are kept as written."""
+    code = int(match[1] or match[2], 16)
+    if 0xD800 <= code <= 0xDFFF or code > 0x10FFFF:
+        return match[0]
+    return chr(code)
+
+
+def _decode_iri_code_point(match: re.Match[str]) -> str:
+    char = _decode_code_point(match)
+    return match[0] if char in _IRI_FORBIDDEN else char
+
+
+def unescape_literal(value: str) -> str:
+    """Decode the escapes of a literal; unknown or invalid ones are kept as written."""
+    if "\\" not in value:
+        return value
+    if "\\\\" in value:
+        # Between escaped backslashes, every backslash starts an escape of its own
+        return "\\".join([unescape_literal(part) for part in value.split("\\\\")])
+    value = value.replace('\\"', '"').replace("\\n", "\n").replace("\\r", "\r").replace("\\t", "\t")
+    if "\\" not in value:
+        return value
+    value = value.replace("\\b", "\b").replace("\\f", "\f").replace("\\'", "'")
+    return _CODE_POINT_RE.sub(_decode_code_point, value)
+
+
+def unescape_iri(value: str) -> str:
+    """Decode the \\uXXXX and \\UXXXXXXXX escapes of an IRI.
+
+    Escapes of characters that an IRI cannot contain, such as a space, are kept as written:
+    IRIs are written without escaping, so the decoded character would break the line.
+    """
+    if "\\" not in value:
+        return value
+    return _CODE_POINT_RE.sub(_decode_iri_code_point, value)
+
+
+def split_terms(line: str) -> list[str]:
+    """Split an N-Triples or N-Quads line into raw terms, keeping quotes and escapes verbatim."""
+    return [term for term in map(str.strip, _TERM_RE.findall(line)) if term]
 
 
 class NTriplesIterable(BaseFileIterable):
@@ -68,28 +123,25 @@ class NTriplesIterable(BaseFileIterable):
 
         if s.startswith("<") and s.endswith(">"):
             # URI reference
-            return {"type": "uri", "value": s[1:-1]}
+            return {"type": "uri", "value": unescape_iri(s[1:-1])}
         elif s.startswith('"'):
             # Literal
-            # Handle escaped quotes and find the end
-            end_quote = -1
-            i = 1
-            while i < len(s):
-                if s[i] == '"' and (i == 0 or s[i - 1] != "\\"):
-                    end_quote = i
-                    break
-                i += 1
+            # Find the closing quote, skipping escaped ones
+            end_quote = s.find('"', 1)
+            if end_quote != -1 and s[end_quote - 1] == "\\":
+                match = _LITERAL_RE.match(s)
+                end_quote = match.end() - 1 if match else -1
 
             if end_quote == -1:
                 return {"type": "literal", "value": s[1:], "datatype": None, "language": None}
 
-            value = s[1:end_quote].replace('\\"', '"').replace("\\n", "\n").replace("\\r", "\r").replace("\\t", "\t")
+            value = unescape_literal(s[1:end_quote])
             rest = s[end_quote + 1 :].strip()
 
             if rest.startswith("^^<"):
                 # Has datatype
                 datatype_end = rest.index(">", 3)
-                datatype = rest[3:datatype_end]
+                datatype = unescape_iri(rest[3:datatype_end])
                 return {"type": "literal", "value": value, "datatype": datatype, "language": None}
             elif rest.startswith("@"):
                 # Has language tag
@@ -117,44 +169,22 @@ class NTriplesIterable(BaseFileIterable):
             line = line[:-1].strip()
 
         # Split by whitespace, but handle quoted strings
-        parts = []
-        current = ""
-        in_quotes = False
-        escape_next = False
-
-        for char in line:
-            if escape_next:
-                current += char
-                escape_next = False
-            elif char == "\\":
-                escape_next = True
-                current += char
-            elif char == '"' and not escape_next:
-                in_quotes = not in_quotes
-                current += char
-            elif char in [" ", "\t"] and not in_quotes:
-                if current.strip():
-                    parts.append(current.strip())
-                    current = ""
-            else:
-                current += char
-
-        if current.strip():
-            parts.append(current.strip())
+        parts = split_terms(line)
 
         if len(parts) < 3:
             return {"raw_line": line}
 
         subject = self._parse_uri_or_literal(parts[0])
         predicate = self._parse_uri_or_literal(parts[1])
-        obj = self._parse_uri_or_literal(" ".join(parts[2:]))  # Object might contain spaces
+        raw_object = " ".join(parts[2:])  # Object might contain spaces
+        obj = self._parse_uri_or_literal(raw_object)
 
         return {
             "subject": subject.get("value", parts[0]),
             "subject_type": subject.get("type", "unknown"),
             "predicate": predicate.get("value", parts[1]),
             "predicate_type": predicate.get("type", "unknown"),
-            "object": obj.get("value", " ".join(parts[2:])),
+            "object": obj.get("value", raw_object),
             "object_type": obj.get("type", "unknown"),
             "object_datatype": obj.get("datatype"),
             "object_language": obj.get("language"),
