@@ -59,9 +59,14 @@ def _atomic_write(target_file: str, temp_file: str) -> None:
 
 
 def _prepare_atomic_target(tofile: str, atomic: bool) -> tuple[str, str | None]:
-    """Return the actual write target and temp file path (when atomic)."""
+    """Return the actual write target and temp file path (when atomic).
+
+    Raises:
+        ValueError: If atomic and ``tofile`` is a URL
+    """
     if not atomic:
         return tofile, None
+    _reject_atomic_url(tofile, "Use atomic=False, or write to a local file and upload it.")
     temp_file = os.path.join(os.path.dirname(tofile) or ".", os.path.basename(tofile) + ".tmp")
     if os.path.exists(temp_file):
         try:
@@ -394,6 +399,27 @@ def _is_url(path: str) -> bool:
     return bool(separator) and len(scheme) > 1 and "/" not in scheme and "\\" not in scheme
 
 
+def _reject_atomic_url(destination: str, alternative: str) -> None:
+    """Refuse a URL as the destination of an atomic write.
+
+    The temporary output cannot be renamed there, so the data would stay under the temporary name.
+    Writing straight to the URL is not atomic either: a cloud stream publishes what was written so
+    far when it is closed, also after a failure, and not every fsspec backend can discard an upload.
+
+    Args:
+        destination: Path or URL to write to
+        alternative: What the caller can do instead, added to the error message
+
+    Raises:
+        ValueError: If ``destination`` is a URL
+    """
+    if _is_url(destination):
+        raise ValueError(
+            f"atomic=True needs a local destination, got the URL '{destination}': "
+            f"a temporary output cannot be renamed there. {alternative}"
+        )
+
+
 def _validate_convert_args(scan_limit: int | None, batch_size: int) -> None:
     """Validate user-facing convert() numeric arguments."""
     if scan_limit is not None and scan_limit < 0:
@@ -630,7 +656,8 @@ def convert(
                       Ignored if silent=True.
         atomic: If True, write to a temporary file and atomically rename to destination
                 upon successful completion. This ensures output files are never left in
-                a partially written state. Default: False.
+                a partially written state. The destination must be a local path; a URL
+                raises ``ValueError`` before anything is written. Default: False.
         use_native_batch: Request a native columnar batch transfer when both endpoints
                           advertise the protocol; otherwise the row/bulk path is used.
         selection: Optional columns, row range, slice, or backend predicate request.
@@ -651,7 +678,8 @@ def convert(
 
     Raises:
         FileNotFoundError: If source file doesn't exist
-        ValueError: If scan_limit, batch_size, extra_fields or on_write_error are invalid
+        ValueError: If scan_limit, batch_size, extra_fields or on_write_error are invalid, or
+                    atomic=True and the destination is a URL
         WriteError: If a batch cannot be written (unless on_write_error="skip"), a flat-output
                     row has fields outside the header (unless extra_fields="ignore") or the
                     upload to a cloud URL fails
@@ -807,8 +835,8 @@ def _check_bulk_locations(source: str, dest: str, atomic: bool) -> None:
     """Refuse the URLs that ``bulk_convert()`` cannot read from or write to.
 
     Source files are found with local paths, and ``pathlib`` turns ``s3://bucket/dir`` into the local
-    path ``s3:/bucket/dir``. The messages have only the scheme, because a database URL can contain a
-    password.
+    path ``s3:/bucket/dir``. The message for ``source`` has only the scheme, because a database URL can
+    contain a password.
 
     Raises:
         ValueError: If ``source`` is a URL, or ``dest`` is a URL that is not a cloud storage URL or
@@ -820,19 +848,14 @@ def _check_bulk_locations(source: str, dest: str, atomic: bool) -> None:
             f"('{_shown_scheme(source)}'). Use convert() for a single cloud or database URL, or download "
             "the files first."
         )
-    if not _is_url(dest):
-        return
-    if atomic:
-        raise ValueError(
-            f"atomic=True needs a local destination, got a URL ('{_shown_scheme(dest)}'): a temporary output "
-            "cannot be renamed there. Use atomic=False, or convert to a local directory and upload the files."
-        )
-    if not _is_cloud_storage_uri(str(dest)):
+    if _is_url(dest) and not _is_cloud_storage_uri(str(dest)):
         schemes = ", ".join(f"{scheme}://" for scheme in CLOUD_STORAGE_SCHEMES)
         raise ValueError(
             "bulk_convert() needs a local directory or a cloud storage URL as 'dest', got "
             f"'{_shown_scheme(dest)}'. Supported schemes: {schemes}"
         )
+    if atomic:
+        _reject_atomic_url(dest, "Use atomic=False, or convert to a local directory and upload the files.")
 
 
 def _shown_scheme(url: str) -> str:

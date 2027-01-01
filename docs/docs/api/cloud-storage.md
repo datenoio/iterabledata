@@ -74,6 +74,8 @@ the object then holds the records written up to that point.
 `open_iterable()` closes the streams it opens for cloud URLs. A stream that you open yourself and
 pass in stays open.
 
+Atomic writes need a local destination: `convert(..., atomic=True)` raises `ValueError` for a URL. See [`convert()`](convert.md#atomic-bool-optional).
+
 ## Authentication
 
 Cloud storage authentication uses standard methods for each provider, typically via environment variables or credentials files.

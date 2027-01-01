@@ -1314,7 +1314,7 @@ Converts data between formats.
 - `use_totals` (bool): Use total count for progress tracking (if available)
 - `progress` (callable): Optional callback function receiving progress stats dictionary
 - `show_progress` (bool): Display progress bar using tqdm (if available)
-- `atomic` (bool): Write to temporary file and atomically rename on success
+- `atomic` (bool): Write to temporary file and atomically rename on success (local destinations only; a URL raises `ValueError`)
 - `use_native_batch` (bool): Request native columnar batch transfer when both endpoints support it
 - `selection` (`BatchSelection` or dict): Optional columns, row range, slice, table, or backend predicate selection
 - `strict_native` (bool): Raise instead of falling back when native batching or the requested selection is unsupported
