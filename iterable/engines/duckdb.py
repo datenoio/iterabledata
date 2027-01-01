@@ -4,6 +4,7 @@ import ast
 
 # Try to import pandas for optimized DataFrame conversions
 import importlib.util
+import os
 import typing
 import warnings
 
@@ -11,6 +12,7 @@ import duckdb
 
 from ..base import BaseCodec, BaseFileIterable
 from ..exceptions import FormatNotSupportedError, FormatParseError, ReadError
+from ..helpers.parquet_dataset import ParquetDatasetFiles, escape_glob, find_dataset_files, is_glob_pattern
 
 HAS_PANDAS = importlib.util.find_spec("pandas") is not None
 
@@ -27,6 +29,7 @@ class DuckDBEngineIterable(BaseFileIterable):
         mode: str = "r",
         encoding: str = "utf8",
         options: dict = None,
+        files: ParquetDatasetFiles | None = None,
     ):
         if options is None:
             options = {}
@@ -48,10 +51,14 @@ class DuckDBEngineIterable(BaseFileIterable):
                 )
         self.pos = 0
         super().__init__(filename, stream, codec=codec, binary=False, mode=mode, encoding=encoding, options=options)
-        self._connection = None
-        self._current_batch = None
+        self._connection: typing.Any = None
+        self._current_batch: list[dict] | None = None
         self._batch_size = DUCKDB_CACHE_SIZE
         self._offset = 0  # Offset of the currently cached batch
+        # Open result over a dataset and the offset of its next row
+        self._stream: typing.Any = None
+        self._stream_position = 0
+        self._stream_end: int | None = None  # Number of rows of the query, once it is known
 
         # Extract pushdown parameters from options
         self._columns = options.get("columns")
@@ -74,8 +81,15 @@ class DuckDBEngineIterable(BaseFileIterable):
                 )
 
         # Detect file format for appropriate DuckDB function
-        self._file_format = self._detect_file_format()
+        self._file_format = "parquet" if files is not None else self._detect_file_format(options.get("format"))
         self._duckdb_function = self._get_duckdb_function()
+
+        # Files of a Parquet directory or pattern, resolved once so that all queries read the same files
+        if files is None and self._file_format == "parquet" and isinstance(filename, str):
+            if os.path.isdir(filename) or is_glob_pattern(filename):
+                files = find_dataset_files(filename)
+        self._dataset_files = files
+        self._source_sql = self._build_source_sql()
 
     @staticmethod
     def id() -> str:
@@ -91,14 +105,74 @@ class DuckDBEngineIterable(BaseFileIterable):
 
     def close(self):
         """Close DuckDB connection and clean up resources"""
+        self._stream = None
         if self._connection is not None:
             self._connection.close()
             self._connection = None
         self._current_batch = None
         self._offset = 0
 
-    def _detect_file_format(self) -> str:
-        """Detect file format from filename extension"""
+    def _build_source_sql(self) -> str:
+        """Build the table expression that all queries read from."""
+        if self._dataset_files is not None:
+            return self._build_dataset_sql(self._dataset_files)
+        name = self.filename or ""
+        if os.path.exists(name):
+            # DuckDB treats ``part[1].csv`` as a pattern and would read ``part1.csv`` instead.
+            name = escape_glob(name)
+        return f"{self._duckdb_function}('{self._escape_filename(name)}')"
+
+    def _build_dataset_sql(self, dataset: ParquetDatasetFiles) -> str:
+        """Build the table expression for the files of a Parquet dataset.
+
+        ``hive_partitioning`` is always set: when DuckDB decides itself, it drops the keys silently
+        if some files lack them. DuckDB also reads keys above the opened directory; they are excluded.
+        """
+        if not dataset.files:
+            raise FileNotFoundError(f"No Parquet files found: '{dataset.source}'")
+        partitioning = getattr(self, "partitioning", "hive")
+        if partitioning not in ("hive", None):
+            raise ValueError(f"Invalid 'partitioning' value: {partitioning!r}. Use 'hive' or None")
+        keys = dataset.partitions()[0] if partitioning == "hive" else {}
+        names = ", ".join(f"'{self._escape_filename(escape_glob(name))}'" for name in dataset.files)
+        flag = "true" if keys else "false"
+        source = f"read_parquet([{names}], union_by_name=true, hive_partitioning={flag})"
+        excluded = [key for key in dataset.keys_above_root() if key not in keys] if keys else []
+        if not excluded:
+            return source
+        self._check_keys_above_root(names, excluded)
+        identifiers = ", ".join('"' + key.replace('"', '""') + '"' for key in excluded)
+        # Names are quoted identifiers and escaped literals.
+        return f"(SELECT * EXCLUDE ({identifiers}) FROM {source})"  # nosec B608
+
+    def _check_keys_above_root(self, names: str, keys: list[str]) -> None:
+        """Refuse a dataset whose files have a column named like a key above the opened directory.
+
+        DuckDB replaces the values of this column with the value from the path, so excluding the key
+        would lose the column.
+        """
+        with duckdb.connect() as connection:
+            try:
+                # Names are escaped literals.
+                query = f"SELECT * FROM read_parquet([{names}], union_by_name=true, hive_partitioning=false) LIMIT 0"  # nosec B608
+                columns = {column[0].lower() for column in connection.execute(query).description or []}
+            except duckdb.Error as e:
+                raise FormatParseError(format_id="parquet", message=str(e), filename=self.filename) from e
+        hidden = sorted(key for key in keys if key.lower() in columns)
+        if hidden:
+            raise ReadError(
+                f"DuckDB cannot read the column(s) {', '.join(hidden)}: a directory above the dataset has a partition "
+                "key with the same name. Use engine='internal'.",
+                filename=self.filename,
+                error_code="PARTITION_KEY_CONFLICT",
+            )
+
+    def _detect_file_format(self, explicit_format: str | None = None) -> str:
+        """Use the explicit format if the engine supports it, else detect it from the extension"""
+        explicit_formats = {"csv": "csv", "json": "json", "jsonl": "jsonl", "ndjson": "jsonl", "parquet": "parquet"}
+        if explicit_format and explicit_format.lower() in explicit_formats:
+            return explicit_formats[explicit_format.lower()]
+
         if not self.filename:
             return "csv"  # Default fallback
 
@@ -352,15 +426,13 @@ class DuckDBEngineIterable(BaseFileIterable):
             return
 
         self._ensure_connection()
-        safe_filename = self._escape_filename(self.filename)
 
         # Get column names from the file by querying with LIMIT 0
         try:
             # Query to get column names (LIMIT 0 to avoid reading data)
             # Using parameterized query for consistency (LIMIT 0 is safe but follows pattern)
-            # Table function is an internal constant; filename is escaped via _escape_filename();
-            # LIMIT is a bound parameter.
-            test_query = f"SELECT * FROM {self._duckdb_function}('{safe_filename}') LIMIT ?"  # nosec B608
+            # The source is built from internal constants and escaped file names; LIMIT is a bound parameter.
+            test_query = f"SELECT * FROM {self._source_sql} LIMIT ?"  # nosec B608
             result = self._connection.execute(test_query, [0])
             available_columns = {desc[0].lower() for desc in result.description} if result.description else set()
         except (duckdb.Error, duckdb.ProgrammingError, duckdb.OperationalError):
@@ -397,7 +469,6 @@ class DuckDBEngineIterable(BaseFileIterable):
             tuple[str, list]: (query_string, parameters) where parameters is a list of values
             for the ? placeholders in the query string.
         """
-        safe_filename = self._escape_filename(self.filename)
         parameters: list = []
 
         # If custom query is provided, use it directly (after validation)
@@ -424,7 +495,7 @@ class DuckDBEngineIterable(BaseFileIterable):
             select_clause = "SELECT *"
 
         # FROM: filename escaped, not parameterized (DuckDB read_* need string literals)
-        from_clause = f"FROM {self._duckdb_function}('{safe_filename}')"
+        from_clause = f"FROM {self._source_sql}"
 
         # Build WHERE clause
         where_clause = ""
@@ -502,17 +573,14 @@ class DuckDBEngineIterable(BaseFileIterable):
                     filename=self.filename,
                 ) from e
 
-        # Build query with filter pushdown
-        safe_filename = self._escape_filename(self.filename)
-
         # Build WHERE clause if filter is provided
         where_clause = ""
         if self._filter and isinstance(self._filter, str):
             where_clause = f"WHERE {self._filter}"
 
         # COUNT query doesn't need LIMIT/OFFSET, so no parameters needed
-        # Table function is an internal constant; filename is escaped via _escape_filename().
-        count_query = f"SELECT COUNT(*) FROM {self._duckdb_function}('{safe_filename}')"  # nosec B608
+        # The source is built from internal constants and escaped file names.
+        count_query = f"SELECT COUNT(*) FROM {self._source_sql}"  # nosec B608
         if where_clause:
             count_query += f" {where_clause}"
 
@@ -529,8 +597,8 @@ class DuckDBEngineIterable(BaseFileIterable):
         # If filter is a callable, we need to count in Python (fallback)
         if self._filter and callable(self._filter):
             # Count all rows and filter in Python
-            # Table function is an internal constant; filename is escaped via _escape_filename().
-            all_query = f"SELECT * FROM {self._duckdb_function}('{safe_filename}')"  # nosec B608
+            # The source is built from internal constants and escaped file names.
+            all_query = f"SELECT * FROM {self._source_sql}"  # nosec B608
             try:
                 result = self._connection.execute(all_query)
                 all_dicts = self._result_to_dicts(result)
@@ -605,7 +673,49 @@ class DuckDBEngineIterable(BaseFileIterable):
             # Other unexpected errors during DataFrame conversion - fall back to manual conversion
             return None
 
-    def _result_to_dicts(self, result) -> list[dict]:
+    def _fetch_rows(self, limit: int, offset: int) -> list[dict]:
+        """Read up to ``limit`` rows from the row ``offset`` of the query."""
+        self._ensure_connection()
+        # Build SQL query with pushdown optimizations (using parameterized queries)
+        if self._dataset_files is None:
+            query, params = self._build_sql_query(limit=limit, offset=offset)
+            result = self._execute(self._connection, query, params)
+            # Convert result to list of dicts efficiently
+            return self._result_to_dicts(result)
+
+        # Each query over a dataset reads the footers of all its files, so one result stays open
+        # for sequential reads instead of a query per batch.
+        if self._stream_end is not None and offset >= self._stream_end:
+            return []
+        if self._stream is None or self._stream_position != offset:
+            query, params = self._build_sql_query(offset=offset or None)
+            self._stream = self._execute(self._connection.cursor(), query, params)
+        try:
+            rows = self._result_to_dicts(self._stream, limit)
+        except duckdb.Error as e:
+            self._stream = None
+            raise FormatParseError(
+                format_id=self._file_format,
+                message=f"Failed to read rows: {str(e)}",
+                filename=self.filename,
+            ) from e
+        self._stream_position = offset + len(rows)
+        if rows and len(rows) < limit:
+            self._stream_end = self._stream_position
+        return rows
+
+    def _execute(self, connection: typing.Any, query: str, params: list) -> typing.Any:
+        """Run a query, converting DuckDB errors to our exception hierarchy."""
+        try:
+            return connection.execute(query, params)
+        except Exception as e:
+            raise FormatParseError(
+                format_id=self._file_format,
+                message=f"Failed to execute query: {str(e)}",
+                filename=self.filename,
+            ) from e
+
+    def _result_to_dicts(self, result, limit: int | None = None) -> list[dict]:
         """Convert DuckDB result to list of dicts efficiently.
 
         Uses DuckDB's native DataFrame conversion if pandas is available,
@@ -617,17 +727,20 @@ class DuckDBEngineIterable(BaseFileIterable):
 
         Args:
             result: DuckDB result object from execute()
+            limit: Read only the next ``limit`` rows (all rows when None)
 
         Returns:
             list[dict]: List of dictionaries, one per row
         """
         stringify = self._file_format == "csv"
-        dicts = self._result_to_dicts_pandas(result, stringify)
+        # A dataset has nulls where a file lacks a column. pandas can turn them into NaN, and the
+        # integers of the other files into floats.
+        dicts = None if self._dataset_files is not None else self._result_to_dicts_pandas(result, stringify)
         if dicts is not None:
             return dicts
 
         # Fallback: manual conversion (used when pandas not available or conversion fails)
-        rows = result.fetchall()
+        rows = result.fetchall() if limit is None else result.fetchmany(limit)
         columns = [desc[0] for desc in result.description] if result.description else []
         dicts = [dict(zip(columns, row, strict=False)) for row in rows]
 
@@ -641,8 +754,6 @@ class DuckDBEngineIterable(BaseFileIterable):
 
     def _load_batch(self, batch_index: int | None = None):
         """Load batch for the given batch index (or current position if None)"""
-        self._ensure_connection()
-
         # Determine which batch to load
         if batch_index is None:
             batch_index = self._get_current_batch_index()
@@ -651,20 +762,7 @@ class DuckDBEngineIterable(BaseFileIterable):
 
         # Only reload if we need a different batch (simplified check - compare offsets directly)
         if self._offset != batch_offset or self._current_batch is None:
-            # Build SQL query with pushdown optimizations (using parameterized queries)
-            query, params = self._build_sql_query(limit=self._batch_size, offset=batch_offset)
-            try:
-                result = self._connection.execute(query, params)
-            except Exception as e:
-                # Convert DuckDB errors to our exception hierarchy
-                raise FormatParseError(
-                    format_id=self._file_format,
-                    message=f"Failed to execute query: {str(e)}",
-                    filename=self.filename,
-                ) from e
-
-            # Convert result to list of dicts efficiently
-            batch = self._result_to_dicts(result)
+            batch = self._fetch_rows(self._batch_size, batch_offset)
 
             # If filter is a callable, always apply Python-side filtering
             # (even if SQL translation was attempted, as a safety net for type mismatches)
@@ -706,22 +804,7 @@ class DuckDBEngineIterable(BaseFileIterable):
 
     def read_bulk(self, num: int = 100) -> list[dict]:
         """Read bulk records efficiently"""
-        self._ensure_connection()
-
-        # Build SQL query with pushdown optimizations (using parameterized queries)
-        query, params = self._build_sql_query(limit=num, offset=self.pos)
-        try:
-            result = self._connection.execute(query, params)
-        except Exception as e:
-            # Convert DuckDB errors to our exception hierarchy
-            raise FormatParseError(
-                format_id=self._file_format,
-                message=f"Failed to execute query: {str(e)}",
-                filename=self.filename,
-            ) from e
-
-        # Convert result to list of dicts efficiently
-        chunk = self._result_to_dicts(result)
+        chunk = self._fetch_rows(num, self.pos)
 
         # If filter is a callable, always apply Python-side filtering
         # (even if SQL translation was attempted, as a safety net for type mismatches)

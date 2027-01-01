@@ -8,6 +8,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Parquet directories and glob patterns are read as one source.** `open_iterable("sales/")` and
+  `open_iterable("sales/**/*.parquet")` work with the `internal` and `duckdb` engines and in `convert()`.
+  - `key=value` directories become columns. They are integers only when that does not change a value:
+    `month=01` stays `"01"`. `iterableargs={"partitioning": None}` leaves them out.
+  - The columns are the union of the columns of all files. Types that cannot be combined without changing
+    values raise `FormatParseError`.
+  - Predicates on partition columns skip the files that cannot match.
+  - Datasets are local and read-only.
+
+### Changed
+
+- **`engine="duckdb"` gives other results for a directory named `*.parquet`.** Columns that only some files
+  have are no longer dropped, files in `_temporary/` and other names that start with `_` or `.` are no
+  longer read, missing values are `None` instead of `NaN`, and dates in partition keys are `datetime.date`.
+- A Delta Lake, Iceberg, Hudi or Lance directory opened without a format raises `FormatDetectionError` with
+  the format to use. `engine="duckdb"` read the data files of such a directory if its name ended in
+  `.parquet`, including rows that the table had deleted. `format="parquet"` still reads them, with a
+  `UserWarning`.
+- Opening an existing directory as Parquet with `mode="w"` raises `WriteNotSupportedError` instead of
+  `IsADirectoryError`.
+
 ### Fixed
 
 - **Truncated XML-based files raise `FormatParseError`.** A file that breaks off, for example after an
@@ -43,6 +66,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     names now.
 - Reading an `.xml` file without `tagname` says that the parameter is required and how to pass it. The
   message was `'XMLIterable' object has no attribute 'tagname'`, and `on_error="skip"` gave no records.
+- `engine="duckdb"` uses an explicit `format`. A Parquet or JSON Lines file without an extension was parsed
+  as CSV.
+- `engine="duckdb"` reads the file `part[1].csv` when it exists. It was treated as a pattern, and the rows of
+  `part1.csv` were returned without an error.
 - **ZIP XML: files without records no longer end the reading.** When a file in the archive, other than the
   first one, had no element with the name in `tagname`, the records of all files after it were lost without
   an error. Other subclasses of `ZIPSourceWrapper` were affected too.
