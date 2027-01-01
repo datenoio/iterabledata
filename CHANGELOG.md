@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **ZIP XML: files without records no longer end the reading.** When a file in the archive, other than the
+  first one, had no element with the name in `tagname`, the records of all files after it were lost without
+  an error. Other subclasses of `ZIPSourceWrapper` were affected too.
+- ZIP XML: reading without `tagname` raises `FormatParseError`, which says that the parameter is required. It
+  gave no records and no error.
+
 ## [1.3.0] - 2027-01-01
 
 ### Changed
