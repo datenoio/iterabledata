@@ -376,6 +376,12 @@ def _refine_detection_with_content(
     return result
 
 
+def _found_under_other_name(datatype_cls: Any, filename: str) -> bool:
+    """True when the format reads a missing ``filename`` from another path (``find_source``)."""
+    find_source = getattr(datatype_cls, "find_source", None)
+    return find_source is not None and os.path.exists(find_source(filename))
+
+
 def _detect_source_format(
     filename: str,
     normalized_mode: str,
@@ -398,7 +404,7 @@ def _detect_source_format(
         debug_enabled=debug_enabled,
     )
 
-    if file_missing and result["success"]:
+    if file_missing and result["success"] and not _found_under_other_name(result["datatype"], filename):
         raise FileNotFoundError(
             f"File not found: '{filename}'. Please check that the file exists and the path is correct."
         )

@@ -71,19 +71,27 @@ class LanceIterable(BaseFileIterable):
         # Native batches (scanner projection/filter pushdown) require the
         # genuine Lance library; this is always true after _require_lance().
         self.supports_native_batch = True
-        # Lance datasets are directory-based, so we need the directory path
-        # If filename ends with .lance, remove it to get directory name
-        if filename:
-            if filename.endswith(".lance"):
-                self.dataset_path = filename[:-6]  # Remove .lance extension
-            else:
-                self.dataset_path = filename
-        else:
-            self.dataset_path = None
+        # A Lance dataset is a directory; it is read and written at the path the caller gave.
+        self.dataset_path = self.find_source(filename) if filename and mode == "r" else filename
         # Lance datasets are directories, not files, so we don't want BaseFileIterable to open them as files
         super().__init__(filename, stream, codec=codec, mode=mode, binary=True, noopen=True, options=options)
         self.reset()
         pass
+
+    @staticmethod
+    def find_source(filename: str) -> str:
+        """Return the directory to read for ``filename``.
+
+        Up to version 1.2.0 the ``.lance`` suffix was dropped on write, so ``a.lance``
+        was stored as ``a``. Such a dataset is still read when ``a.lance`` does not exist.
+        ``open_iterable()`` calls this before it reports a missing file.
+        """
+        if filename.endswith(".lance") and not os.path.exists(filename):
+            old_path = filename.removesuffix(".lance")
+            # ``_versions`` holds the manifests of every Lance dataset; other directories do not count.
+            if old_path and os.path.isdir(os.path.join(old_path, "_versions")):
+                return old_path
+        return filename
 
     def reset(self):
         """Reset iterable"""
