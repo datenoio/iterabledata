@@ -544,7 +544,8 @@ def _open_parquet_dataset(
     _datatype_class("parquet")  # raises with the install hint when pyarrow is missing
     from ..datatypes.parquet_dataset import ParquetDatasetIterable
 
-    return ParquetDatasetIterable(filename, options=options, files=dataset)
+    source: BaseIterable = ParquetDatasetIterable(filename, options=options, files=dataset)
+    return source
 
 
 def _build_source(
