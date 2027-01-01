@@ -116,11 +116,11 @@ class _LZOBlockWriter(io.RawIOBase):
     def close(self) -> None:
         if not self.closed:
             try:
-                self.flush()
+                # Flushes this writer, so the inner file must still be open here.
+                super().close()
+            finally:
                 if self._closefd:
                     self._fileobj.close()
-            finally:
-                super().close()
 
 
 class LZOCodec(BaseCodec):

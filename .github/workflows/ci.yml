@@ -276,7 +276,9 @@ jobs:
             cov: "*/datatypes/genomic_intervals.py,*/datatypes/genomic_vcf.py"
           - family: codecs
             extras: "compression"
-            tests: "tests/test_codec_profiles.py"
+            tests: >-
+              tests/test_codec_profiles.py tests/test_codec_close.py tests/test_snappy.py
+              tests/test_lzo.py tests/test_brotli.py tests/test_lz4.py tests/test_zstd.py
             cov: "*/codecs/*"
           - family: scientific
             extras: "hdf5,netcdf,npy"
