@@ -56,10 +56,14 @@ def pipeline(
         progress_interval: Number of rows between progress callback invocations.
                           Default: 1000. Set to smaller value for more frequent updates,
                           or larger value to reduce callback overhead.
-        atomic: If True and destination is a file, use atomic writes. Default: False.
+        atomic: If True and destination is a file, use atomic writes. Skipped for streams,
+                which includes cloud URLs opened with ``open_iterable()``. Default: False.
 
     Returns:
         PipelineResult: Object containing pipeline execution metrics.
+
+    Raises:
+        ValueError: If atomic=True and the destination writes to a URL itself (Delta, Lance, Zarr)
     """
     if start_state is None:
         start_state = {}
@@ -144,7 +148,11 @@ class Pipeline:
         return getattr(dest, "filename", None) or None
 
     def _setup_atomic_destination(self) -> None:
-        """Redirect the file destination to a temp file for atomic writes."""
+        """Redirect the file destination to a temp file for atomic writes.
+
+        Raises:
+            ValueError: If the destination is a URL, where the temp file could not be renamed
+        """
         if not self.atomic:
             return
         filename = self._destination_atomic_filename()

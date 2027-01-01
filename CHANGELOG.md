@@ -77,6 +77,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `.vcf` is recognized as vCard or genomic VCF by its content, as for local files.
 - **`totals()` no longer consumes the remaining records** of a compressed CSV file when it is called
   during iteration.
+- **`atomic=True` with a URL destination** raises `ValueError` before anything is read or written.
+  - `convert()` wrote to `<url>.tmp`, never renamed it and returned normally. This affected cloud
+    URLs (`s3://`, `gs://`, `az://`, ...) and any URL that Delta, Lance or Zarr open themselves.
+  - `pipeline()` did the same for a Delta or Zarr destination with a URL.
+  - `bulk_convert()` wrote to a local directory named after the URL (`s3:/bucket/...`).
+  - Call `convert()` with `atomic=False`, or write to a local file and upload it. Local destinations
+    are unchanged.
 
 ## [1.2.0] - 2026-11-08
 
