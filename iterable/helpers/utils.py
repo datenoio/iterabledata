@@ -10,6 +10,7 @@ from typing import Any, cast
 import chardet
 
 from ..base import BaseIterable
+from ..exceptions import WriteError
 
 DEFAULT_DELIMITERS = [",", ";", "\t", "|"]
 
@@ -39,6 +40,29 @@ def hashable_key(value: typing.Any) -> str | typing.Any:
         return value
     except TypeError:
         return json.dumps(value, sort_keys=True, default=str)
+
+
+def checked_text(value: Any, what: str, forbidden: str, filename: str | None = None) -> str:
+    """Return ``value`` as text for a format that cannot quote or escape the ``forbidden`` characters.
+
+    Written as they are, they would end the field or the row, and the rest would be read as another one.
+
+    Args:
+        value: Value to write
+        what: Name of the value in the error message, such as ``"LTSV value of 'name'"``
+        forbidden: Characters that the format cannot hold in this place
+        filename: Output file, for the error
+
+    Raises:
+        WriteError: If the text has one of these characters
+    """
+    text = str(value)
+    found = next((char for char in text if char in forbidden), None)
+    if found is not None:
+        raise WriteError(
+            f"{what} cannot contain {found!r}, got {text[:100]!r}", filename=filename, error_code="INVALID_VALUE"
+        )
+    return text
 
 
 def rowincount(

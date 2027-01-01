@@ -19,7 +19,19 @@ except ImportError:
 from typing import Any
 
 from ..base import BaseCodec, BaseFileIterable
+from ..helpers.utils import checked_text
 from ..types import Row
+
+# Properties whose value is a list: ``;`` and ``,`` in it separate the parts.
+_STRUCTURED = {"N", "ADR", "ORG", "GEO", "CATEGORIES"}
+
+
+def _format_property(name: str, value: Any) -> str:
+    """Format ``NAME:value``, where ``name`` can have a group and parameters (``item1.TEL;TYPE=HOME``)"""
+    text = str(value).replace("\\", "\\\\").replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\\n")
+    if name.split(";")[0].split(".")[-1] not in _STRUCTURED:
+        text = text.replace(",", "\\,").replace(";", "\\;")
+    return f"{name}:{text}"
 
 
 class VCFIterable(BaseFileIterable):
@@ -155,17 +167,14 @@ class VCFIterable(BaseFileIterable):
                 return  # Don't write invalid row
             record = validated
 
-        self.fobj.write("BEGIN:VCARD\n")
-        self.fobj.write("VERSION:3.0\n")
-
+        lines = ["BEGIN:VCARD", "VERSION:3.0"]
         for key, value in record.items():
-            if isinstance(value, list):
-                for v in value:
-                    self.fobj.write(f"{key.upper()}:{v}\n")
-            else:
-                self.fobj.write(f"{key.upper()}:{value}\n")
-
-        self.fobj.write("END:VCARD\n\n")
+            name = checked_text(key, "A vCard property name", ":\n\r", self.filename).upper()
+            # vCard has no null: a property without a value is left out
+            values = value if isinstance(value, list) else [value]
+            lines.extend(_format_property(name, v) for v in values if v is not None)
+        lines.append("END:VCARD\n\n")
+        self.fobj.write("\n".join(lines))
 
     def write_bulk(self, records: list[Row]) -> None:
         """Write bulk VCF records"""

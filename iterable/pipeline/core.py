@@ -142,10 +142,8 @@ class Pipeline:
         dest = self.destination
         if dest is None or not isinstance(dest, BaseFileIterable):
             return None
-        # Only plain files (not streams/codecs) can be atomically replaced.
-        if getattr(dest, "stype", None) != 20:  # ITERABLE_TYPE_FILE
-            return None
-        return getattr(dest, "filename", None) or None
+        # Only files, compressed or not, can be atomically replaced; streams cannot.
+        return dest._output_path() or None
 
     def _setup_atomic_destination(self) -> None:
         """Redirect the file destination to a temp file for atomic writes.
@@ -163,28 +161,28 @@ class Pipeline:
         target = os.fspath(filename).rstrip("/" + os.sep)
         # The open writer knows its format and mode, which the filename may not show.
         args = {"format": dest.id(), "write_mode": getattr(dest, "write_mode", None)}
+        was_open = getattr(dest, "fobj", None) is not None
+        if was_open:
+            # Opened for writing, but the file still has its content until something is written. This
+            # comes first: closing the destination after an error below would empty the file.
+            dest._discard_output()
         self._temp_file, self._staging = _prepare_atomic_target(target, True, args)
         self._original_destination_filename = target
         # Asked now, because the Delta writer changes its mode to "append" after the first rows.
         self._replace_directory = _overwrites_directory(target, args)
-        was_open = getattr(dest, "fobj", None) is not None
-        if was_open:
-            try:
-                dest.close()
-            except Exception:
-                pass
         self._set_destination_path(self._temp_file)
         # Writers with ``noopen`` create the output themselves; an empty file would be in their way.
-        if was_open or not dest.noopen:
-            dest.open()
-        elif dest.id() == "paimon" and not self.reset_iterables:
-            # The writer has opened the warehouse at the old path.
+        reopen = was_open or not dest.noopen
+        if reopen:
+            dest._reopen_output()
+        if not self.reset_iterables and (reopen or dest.id() == "paimon"):
+            # The writer is still bound to the closed file, or to the warehouse at the old path.
             dest.reset()
 
     def _set_destination_path(self, path: str | None) -> None:
         """Change the path of the destination, also where the writer keeps a copy of it."""
         dest: Any = self.destination
-        dest.filename = path
+        dest._set_output_path(path)
         if dest.id() == "lance":
             dest.dataset_path = path
 

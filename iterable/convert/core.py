@@ -354,6 +354,13 @@ def _build_output_args(is_flat_output: bool, keys: list[str], toiterableargs: It
     return dict(toiterableargs)
 
 
+def _use_standard_column_order(it_out: Any, keys: list[str]) -> None:
+    """Give a format without a header its own column order instead of the scanned keys sorted by name."""
+    standard_keys = getattr(it_out, "standard_keys", None)
+    if standard_keys and keys and set(keys) <= set(standard_keys):
+        it_out.keys = list(standard_keys)
+
+
 def _estimate_total(metrics: _ConvertMetrics, it_in: Any, use_totals: bool) -> int | None:
     """Evaluate a source total at most once for a conversion."""
     if metrics.totals_evaluated:
@@ -913,6 +920,8 @@ def convert(
         args = _build_output_args(is_flat_output, keys, toiterableargs)
         it_out = open_iterable(actual_tofile, mode="w", codecargs=dict(tocodecargs or {}), iterableargs=args)
         it_out.extra_fields = extra_fields
+        if "keys" not in toiterableargs:
+            _use_standard_column_order(it_out, keys)
         # Writers that take their columns from the first batch get at least the rows of the schema
         # scan. With on_write_error="skip" a batch is what one bad value costs, so it stays as asked.
         first_batch_size = batch_size

@@ -4,7 +4,7 @@ import bz2
 from typing import Any
 
 from ..base import BaseCodec
-from ._stream import get_underlying_fileobj
+from ._stream import close_base_file, get_underlying_fileobj
 from .profiles import profile_options, resolve_profile
 
 
@@ -41,9 +41,12 @@ class BZIP2Codec(BaseCodec):
         return self._fileobj
 
     def close(self) -> None:
-        if self._fileobj is not None:
-            self._fileobj.close()
-            self._fileobj = None
+        try:
+            if self._fileobj is not None:
+                self._fileobj.close()
+                self._fileobj = None
+        finally:
+            close_base_file(self)
 
     @staticmethod
     def fileexts() -> list[str]:

@@ -13,7 +13,7 @@ try:
 except ImportError:
     HAS_IJSON = False
 
-from ..base import DEFAULT_BULK_NUMBER, BaseCodec, BaseFileIterable
+from ..base import DEFAULT_BULK_NUMBER, ITERABLE_TYPE_CODEC, BaseCodec, BaseFileIterable
 from ..exceptions import FormatParseError, WriteError
 from ..helpers.jsonbackend import make_decoder, make_encoder
 from ..helpers.jsonvalues import json_default_from_options
@@ -103,8 +103,10 @@ class JSONIterable(BaseFileIterable):
         self._items_buffer = []
         self._parse_error = None
         if self.mode in ["w", "wr"]:
+            if self._output_started(self.fobj):
+                return
             # Re-initialize output (truncate if needed) and prepare streaming JSON writing.
-            if hasattr(self.fobj, "seek") and hasattr(self.fobj, "truncate"):
+            if self.stype != ITERABLE_TYPE_CODEC and hasattr(self.fobj, "seek") and hasattr(self.fobj, "truncate"):
                 try:
                     self.fobj.seek(0)
                     self.fobj.truncate(0)
@@ -293,7 +295,7 @@ class JSONIterable(BaseFileIterable):
 
     def close(self):
         """Close iterable and finalize JSON output if writing."""
-        if self.mode in ["w", "wr"] and getattr(self, "_write_started", False):
+        if self.mode in ["w", "wr"] and getattr(self, "_write_started", False) and self.fobj is not None:
             if self.tagname:
                 self.fobj.write("]}")
             else:

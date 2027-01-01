@@ -305,30 +305,32 @@ class NumPyIterable(BaseFileIterable):
 
     def close(self):
         """Close NumPy file and save if in write mode"""
-        if self.mode == "w" and self.rows_written:
+        rows: list[Any] = []
+        if self.mode == "w":
+            # Taken away first: closing again must not write the file again
+            rows, self.rows_written = self.rows_written, []
+        if rows:
             # Convert records to NumPy array
-            if not self.rows_written:
-                return
-
             # Determine array shape from first record
-            first_record = self.rows_written[0]
+            first_record = rows[0]
             if isinstance(first_record, dict):
                 # Get all unique keys across all records
                 all_keys = set()
-                for record in self.rows_written:
+                for record in rows:
                     all_keys.update(record.keys())
                 sorted_keys = sorted(all_keys)
 
                 # Create 2D array
-                num_rows = len(self.rows_written)
+                num_rows = len(rows)
                 num_cols = len(sorted_keys)
                 array_data = np.zeros((num_rows, num_cols), dtype=float)
 
-                for i, record in enumerate(self.rows_written):
+                for i, record in enumerate(rows):
                     for j, key in enumerate(sorted_keys):
                         array_data[i, j] = self._number(record.get(key), key, i)
 
-                # Save array
+                # Save array; NumPy opens the path itself
+                self._commit_output()
                 if self.filename.lower().endswith(".npz"):
                     # For .npz, we need an array name
                     array_name = self.array_name if self.array_name else "data"
@@ -338,7 +340,8 @@ class NumPyIterable(BaseFileIterable):
                     np.save(self.filename, array_data)
             else:
                 # Single value per record (1D array)
-                array_data = np.array([self._number(r, "value", i) for i, r in enumerate(self.rows_written)])
+                array_data = np.array([self._number(r, "value", i) for i, r in enumerate(rows)])
+                self._commit_output()
                 if self.filename.lower().endswith(".npz"):
                     array_name = self.array_name if self.array_name else "data"
                     np.savez_compressed(self.filename, **{array_name: array_data})

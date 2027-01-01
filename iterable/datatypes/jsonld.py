@@ -44,6 +44,8 @@ class JSONLDIterable(BaseFileIterable):
         super().reset()
         self.pos = 0
         self.line_mode = False
+        if self.mode != "r":
+            return
 
         # Try to detect format: line-by-line (JSONL-like) or full document
         # Read first few lines to check

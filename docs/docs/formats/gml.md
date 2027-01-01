@@ -29,6 +29,8 @@ Writing support:
 - Supports Point, LineString, Polygon geometries
 - Uses GML 3.2 namespace
 - Writes properties as feature attributes
+- Takes the other columns of a flat row with a `geometry` as its properties
+- Raises `WriteError` for other geometry types, and for a record with neither `geometry` nor `properties`
 
 ### Key Features
 

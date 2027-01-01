@@ -25,6 +25,7 @@ The N-Triples implementation:
 Writing support:
 - Writes one triple per line from `subject` / `predicate` / `object` fields
 - Honors `subject_type`, `object_type`, datatype, and language tags
+- Raises `WriteError` for a record in which one of the three is missing
 
 ### Key Features
 

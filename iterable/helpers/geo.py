@@ -8,7 +8,10 @@ can be tested without Parquet or FlatGeobuf files.
 from __future__ import annotations
 
 import json
+from collections.abc import Collection
 from typing import Any
+
+from ..exceptions import WriteError
 
 DEFAULT_GEO_VERSION = "1.0.0"
 DEFAULT_GEOMETRY_COLUMN = "geometry"
@@ -89,6 +92,41 @@ def geo_column_metadata(geo_metadata: dict[str, Any], column: str | None = None)
 def dumps_geo_metadata(geo_metadata: dict[str, Any]) -> bytes:
     """Serialize ``geo`` metadata to compact UTF-8 JSON bytes for Arrow schema metadata."""
     return json.dumps(geo_metadata, separators=(",", ":")).encode("utf-8")
+
+
+def feature_parts(
+    record: dict[str, Any], geometry_types: Collection[str], format_name: str, filename: str | None = None
+) -> tuple[dict[str, Any], Any]:
+    """Return the properties and the geometry of a feature to write.
+
+    Args:
+        record: GeoJSON-like feature, or a flat row with a ``geometry`` whose other columns are the properties
+        geometry_types: GeoJSON geometry types that the format writer supports
+        format_name: Name of the format for the error message
+        filename: Output file, for the error
+
+    Raises:
+        WriteError: If the record has neither ``geometry`` nor ``properties``, or has a geometry of
+            another type. It would be written as an empty feature, or as one without its geometry.
+    """
+    if "geometry" not in record and "properties" not in record:
+        raise WriteError(
+            f"{format_name} features need a 'geometry' or 'properties', got a record with the keys {list(record)}",
+            filename=filename,
+            error_code="INVALID_VALUE",
+        )
+    geometry = record.get("geometry")
+    if geometry and geometry.get("type") not in geometry_types:
+        raise WriteError(
+            f"{format_name} output supports the geometries {', '.join(geometry_types)}, got {geometry.get('type')!r}",
+            filename=filename,
+            error_code="INVALID_VALUE",
+        )
+    if "properties" in record:
+        return record["properties"] or {}, geometry
+    is_feature = record.get("type") == "Feature"
+    skipped = ("geometry", "type") if is_feature else ("geometry",)
+    return {key: value for key, value in record.items() if key not in skipped}, geometry
 
 
 def _shapely():

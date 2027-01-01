@@ -4,6 +4,7 @@ import io
 import typing
 
 from ..base import BaseCodec
+from ..helpers.output import open_output
 
 
 class RAWCodec(BaseCodec):
@@ -14,7 +15,7 @@ class RAWCodec(BaseCodec):
 
     def open(self) -> typing.IO:
         # RAW is a passthrough codec; open using the requested mode.
-        self._fileobj = open(self.filename, self.mode)
+        self._fileobj = open_output(self.filename, self.mode)
         return self._fileobj
 
     def textIO(self, encoding: str = "utf8", newline: str | None = None):

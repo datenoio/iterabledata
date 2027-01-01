@@ -13,7 +13,7 @@ try:
 except ImportError:
     HAS_IJSON = False
 
-from ..base import DEFAULT_BULK_NUMBER, BaseCodec, BaseFileIterable
+from ..base import DEFAULT_BULK_NUMBER, ITERABLE_TYPE_CODEC, BaseCodec, BaseFileIterable
 from ..helpers.jsonvalues import encode_default
 from ..types import Row
 
@@ -65,11 +65,12 @@ class CZMLIterable(BaseFileIterable):
         self._items_buffer = []
         self._packets = []
         self._iterator = None
-        self._write_started = False
-        self._first_write = True
 
         if self.mode in ("w", "wr"):
-            if hasattr(self.fobj, "seek") and hasattr(self.fobj, "truncate"):
+            if self._output_started(self.fobj):
+                return
+            self._first_write = True
+            if self.stype != ITERABLE_TYPE_CODEC and hasattr(self.fobj, "seek") and hasattr(self.fobj, "truncate"):
                 try:
                     self.fobj.seek(0)
                     self.fobj.truncate(0)

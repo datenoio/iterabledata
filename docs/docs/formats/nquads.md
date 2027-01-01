@@ -24,7 +24,7 @@ The N-Quads implementation:
 
 Writing support:
 - Writes one quad per line, including an optional `graph` field
-- Same subject/predicate/object keys as N-Triples
+- Same subject/predicate/object keys as N-Triples; a record without one of them raises `WriteError`
 
 ### Key Features
 

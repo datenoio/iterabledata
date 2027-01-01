@@ -1,6 +1,10 @@
 import os
 
+import pytest
+
+from iterable import open_iterable
 from iterable.datatypes import CEFIterable
+from iterable.exceptions import WriteError
 
 
 class TestCEF:
@@ -118,3 +122,62 @@ class TestCEF:
 
         if os.path.exists(test_file):
             os.unlink(test_file)
+
+
+def _read(tmp_path, *lines):
+    path = tmp_path / "in.cef"
+    path.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+    with open_iterable(str(path)) as source:
+        return list(source)
+
+
+@pytest.mark.parametrize(
+    ("extension", "fields"),
+    [
+        ("src=10.0.0.1 dst=2.1.2.2 spt=1232", {"src": "10.0.0.1", "dst": "2.1.2.2", "spt": "1232"}),
+        ("msg=hello big world act=blocked", {"msg": "hello big world", "act": "blocked"}),
+        (r"act=blocked a \= b dst=1.1.1.1", {"act": "blocked a = b", "dst": "1.1.1.1"}),
+        (r"act=a \\ dst=1.1.1.1", {"act": "a \\", "dst": "1.1.1.1"}),
+        ("act=blocked a | dst=1.1.1.1", {"act": "blocked a |", "dst": "1.1.1.1"}),
+        (r"act=a \| b", {"act": "a | b"}),
+        (
+            r"msg=Detected.\nNo action.\r\tEnd path=C:\\new\\table",
+            {"msg": "Detected.\nNo action.\r\tEnd", "path": r"C:\new\table"},
+        ),
+        ("request=http://x/?a=1&b=%20c src=1", {"request": "http://x/?a=1&b=%20c", "src": "1"}),
+        ("fname= c6a1[0].x-y_z=q", {"fname": "", "c6a1[0].x-y_z": "q"}),
+        ("", {}),
+    ],
+)
+def test_extension_fields(tmp_path, extension, fields):
+    row = _read(tmp_path, f"CEF:0|Security|threatmanager|1.0|100|worm stopped|10|{extension}")[0]
+    header = ["0", "Security", "threatmanager", "1.0", "100", "worm stopped", "10"]
+    assert list(row.values())[:7] == header
+    assert dict(list(row.items())[7:]) == fields
+
+
+def test_header_fields_are_unescaped(tmp_path):
+    rows = _read(tmp_path, r"CEF:0|a\|b|c\\d|1|2|x = y|3|k=v", "CEF:0|a|b|c|d|e|5", "CEF:0|a")
+    assert (rows[0]["device_vendor"], rows[0]["device_product"], rows[0]["name"]) == ("a|b", r"c\d", "x = y")
+    assert rows[0]["k"] == "v"
+    assert rows[1]["severity"] == "5"
+    assert rows[2] == {"cef_version": "0", "device_vendor": "a"}
+
+
+def test_values_read_back_as_written(tmp_path):
+    text = 'a|b = c\\n "d" %41 \\ x=1 é'
+    row = {"cef_version": "0", "device_vendor": text, "device_product": "p", "device_version": "1"}
+    row |= {"signature_id": "s", "name": text, "severity": "5", "msg": f"{text}\n\r\tend", "cs1.x": text, "src": ""}
+    path = tmp_path / "out.cef"
+    with open_iterable(str(path), mode="w") as destination:
+        destination.write_bulk([row, {**row, "msg": None, "severity": None}])
+    with open_iterable(str(path)) as source:
+        rows = list(source)
+    assert rows[0] == row
+    assert rows[1] == {key: value for key, value in row.items() if key != "msg"} | {"severity": "0"}
+
+
+@pytest.mark.parametrize("row", [{"name": "a\nb"}, {"name": "a", "two words": "x"}, {"name": "a", "a=b": "x"}])
+def test_what_cef_cannot_hold_is_an_error(tmp_path, row):
+    with open_iterable(str(tmp_path / "out.cef"), mode="w") as destination, pytest.raises(WriteError, match="CEF"):
+        destination.write(row)

@@ -5,7 +5,8 @@ import typing
 from typing import Any
 
 from ..base import BaseCodec, BaseFileIterable
-from ..helpers.utils import rowincount
+from ..exceptions import WriteError
+from ..helpers.utils import checked_text, rowincount
 from ..types import Row
 
 # A term: a run of characters up to a space or tab that is not escaped and not inside double
@@ -208,6 +209,18 @@ class NTriplesIterable(BaseFileIterable):
             self.pos += 1
             return result
 
+    def _required_term(self, record: Row, name: str) -> Any:
+        """Value of a term that every statement has; only an object can be an empty text"""
+        value = record.get(name, record.get(f"{name}_value"))
+        if value is None or (value == "" and name != "object"):
+            raise WriteError(
+                f"RDF statements need a 'subject', a 'predicate' and an 'object': {name!r} is missing "
+                f"in a record with the keys {list(record)}",
+                filename=self.filename,
+                error_code="INVALID_VALUE",
+            )
+        return value
+
     def _format_uri_or_literal(
         self, value: str, value_type: str | None = None, datatype: str | None = None, language: str | None = None
     ) -> str:
@@ -216,11 +229,12 @@ class NTriplesIterable(BaseFileIterable):
             value_type is None
             and (value.startswith("http://") or value.startswith("https://") or value.startswith("urn:"))
         ):
+            value = checked_text(value, "A URI", "\n\r", self.filename)
             if not value.startswith("<") and not value.endswith(">"):
                 return f"<{value}>"
             return value
         elif value_type == "bnode" or (value_type is None and value.startswith("_:")):
-            return value
+            return checked_text(value, "A blank node", "\n\r", self.filename)
         else:
             # Literal
             escaped_value = (
@@ -246,11 +260,11 @@ class NTriplesIterable(BaseFileIterable):
                 return  # Don't write invalid row
             record = validated
 
-        subject = record.get("subject", record.get("subject_value", ""))
+        subject = self._required_term(record, "subject")
         subject_type = record.get("subject_type", "uri")
-        predicate = record.get("predicate", record.get("predicate_value", ""))
+        predicate = self._required_term(record, "predicate")
         predicate_type = record.get("predicate_type", "uri")
-        obj = record.get("object", record.get("object_value", ""))
+        obj = self._required_term(record, "object")
         obj_type = record.get("object_type", "literal")
         obj_datatype = record.get("object_datatype")
         obj_language = record.get("object_language")

@@ -36,6 +36,8 @@ Read and write LIBSVM sparse feature lines (`label index:value …`). No optiona
 
 - Writes one LIBSVM line per record
 - `features` may be a dict (index→value) or a dense list/tuple (1-based; zeros omitted)
+- Features without a value (`None`) are omitted
+- A record without a label or features, and a label, index or value that is not a number, raise `WriteError`
 - Use `write_bulk()` for fewer I/O calls
 
 ### Key Features

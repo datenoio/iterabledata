@@ -5,7 +5,7 @@ from typing import Any
 import brotli_file
 
 from ..base import BaseCodec
-from ._stream import get_underlying_fileobj
+from ._stream import close_base_file, get_underlying_fileobj
 from .profiles import profile_options, resolve_profile
 
 BROTLI_DEFAULT_COMPRESSION_LEVEL = 11
@@ -39,7 +39,10 @@ class BrotliCodec(BaseCodec):
         return self._fileobj
 
     def close(self):
-        self._fileobj.close()
+        try:
+            self._fileobj.close()
+        finally:
+            close_base_file(self)
 
     @staticmethod
     def id():
