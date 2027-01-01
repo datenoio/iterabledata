@@ -60,9 +60,14 @@ def _atomic_write(target_file: str, temp_file: str) -> None:
 
 
 def _prepare_atomic_target(tofile: str, atomic: bool) -> tuple[str, str | None]:
-    """Return the actual write target and temp file path (when atomic)."""
+    """Return the actual write target and temp file path (when atomic).
+
+    Raises:
+        ValueError: If atomic and ``tofile`` is a URL
+    """
     if not atomic:
         return tofile, None
+    _reject_atomic_url(tofile, "Use atomic=False, or write to a local file and upload it.")
     temp_file = os.path.join(os.path.dirname(tofile) or ".", os.path.basename(tofile) + ".tmp")
     if os.path.exists(temp_file):
         try:
@@ -92,9 +97,11 @@ def _check_not_source(fromfile: str, tofile: str, atomic: bool, toiterableargs: 
         return
     if toiterableargs.get("table") and str(tofile).lower().endswith(DATABASE_FILE_EXTENSIONS):
         return
+    # An atomic write is refused for a URL, so it is no way out there.
+    hint = "" if _is_url(tofile) else " or pass atomic=True to replace the file after the conversion"
     raise ValueError(
         f"Source and destination are the same file: '{tofile}'. Writing would destroy the source before it is "
-        "read; choose another destination or pass atomic=True to replace the file after the conversion."
+        f"read; choose another destination{hint}."
     )
 
 
@@ -421,6 +428,33 @@ def _is_flat_source(it_in: Any) -> bool:
         return False
 
 
+def _is_url(path: str) -> bool:
+    """Whether ``path`` is a URL (``s3://bucket/key``); a Windows path such as ``C://dir`` is not."""
+    scheme, separator, _ = str(path).partition("://")
+    return bool(separator) and len(scheme) > 1 and "/" not in scheme and "\\" not in scheme
+
+
+def _reject_atomic_url(destination: str, alternative: str) -> None:
+    """Refuse a URL as the destination of an atomic write.
+
+    The temporary output cannot be renamed there, so the data would stay under the temporary name.
+    Writing straight to the URL is not atomic either: a cloud stream publishes what was written so
+    far when it is closed, also after a failure, and not every fsspec backend can discard an upload.
+
+    Args:
+        destination: Path or URL to write to
+        alternative: What the caller can do instead, added to the error message
+
+    Raises:
+        ValueError: If ``destination`` is a URL
+    """
+    if _is_url(destination):
+        raise ValueError(
+            f"atomic=True needs a local destination, got the URL '{destination}': "
+            f"a temporary output cannot be renamed there. {alternative}"
+        )
+
+
 def _validate_convert_args(scan_limit: int | None, batch_size: int) -> None:
     """Validate user-facing convert() numeric arguments."""
     if scan_limit is not None and scan_limit < 0:
@@ -663,7 +697,8 @@ def convert(
                       Ignored if silent=True.
         atomic: If True, write to a temporary file and atomically rename to destination
                 upon successful completion. This ensures output files are never left in
-                a partially written state. Default: False.
+                a partially written state. The destination must be a local path; a URL
+                raises ``ValueError`` before anything is written. Default: False.
         use_native_batch: Request a native columnar batch transfer when both endpoints
                           advertise the protocol; otherwise the row/bulk path is used.
         selection: Optional columns, row range, slice, or backend predicate request.
@@ -686,7 +721,7 @@ def convert(
     Raises:
         FileNotFoundError: If source file doesn't exist
         ValueError: If scan_limit, batch_size, extra_fields or on_write_error are invalid, or
-                    the destination is the source file (unless atomic=True)
+                    the destination is the source file (unless atomic=True) or, with atomic=True, a URL
         WriteError: If a batch cannot be written (unless on_write_error="skip"), a row has fields
                     outside the output columns (unless extra_fields="ignore") or the output
                     cannot be finished
@@ -1201,7 +1236,8 @@ def bulk_convert(
                           Default: 1000. Passed to convert() for each file conversion.
         show_progress: If True, displays a progress bar using tqdm (if available).
                       Ignored if silent=True.
-        atomic: If True, each file conversion uses atomic writes. Default: False.
+        atomic: If True, each file conversion uses atomic writes. The destination must be a
+                local directory. Default: False.
         parallel: If True, enable parallel file conversion using threading.
                  Recommended for I/O-bound operations. Default: False.
         workers: Number of worker threads for parallel conversion.
@@ -1220,8 +1256,9 @@ def bulk_convert(
         BulkConversionResult: Object containing aggregated metrics and per-file results
 
     Raises:
-        ValueError: If both pattern and to_ext are None, if dest is not a directory, or if an
-                    output would overwrite another output or a source file (nothing is written)
+        ValueError: If both pattern and to_ext are None, if dest is not a directory, if
+                    atomic=True and dest is a URL, or if an output would overwrite another
+                    output or a source file (nothing is written)
         OSError: If output directory cannot be created
 
     Examples:
@@ -1251,6 +1288,8 @@ def bulk_convert(
     """
     if pattern is None and to_ext is None:
         raise ValueError("Either 'pattern' or 'to_ext' must be specified")
+    if atomic:
+        _reject_atomic_url(dest, "Convert to a local directory and upload the files.")
 
     source_files = _discover_files(source)
     if not source_files:

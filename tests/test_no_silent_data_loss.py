@@ -478,3 +478,10 @@ def test_writer_error_names_the_batch(tmp_path, monkeypatch):
     monkeypatch.setattr(JSONLinesIterable, "write_bulk", lambda self, records: (_ for _ in ()).throw(OSError("full")))
     with pytest.raises(WriteError, match="rows 1-3"):
         convert(source, str(tmp_path / "out.jsonl"))
+
+
+def test_same_url_as_source_and_destination_is_refused():
+    """``atomic=True`` is refused for URLs, so the message must not suggest it."""
+    with pytest.raises(ValueError, match="same file") as excinfo:
+        convert("s3://bucket/a.jsonl", "s3://bucket/a.jsonl")
+    assert "atomic" not in str(excinfo.value)

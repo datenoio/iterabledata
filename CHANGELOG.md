@@ -65,6 +65,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of producing broken lines or other records: a line break in a name or a tag value, a name
   that ends with a backslash, and a name with a comma or a space right after a tag value that ends
   with a backslash.
+- **Lance: the dataset path is the path you give.** The `.lance` suffix was dropped, so
+  `convert("s.jsonl", "a.lance")` wrote a directory named `a`, `open_iterable("a.lance")` then
+  raised `FileNotFoundError`, and datasets written by the Lance library could not be opened.
+  Reading `a.lance` still finds a dataset that earlier versions wrote as `a` when `a.lance` does
+  not exist. Writing does not: rename `a` to `a.lance` before appending to it.
 - **Cloud URLs (`s3://`, `gs://`, `az://`, ...): text formats, compression and closing.**
   - Text formats are read and written as text. Before, CSV, JSON Lines and most other text formats
     could not be written, and reading raised an error (CSV) or returned no records (`.xyz`,
@@ -84,6 +89,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `.vcf` is recognized as vCard or genomic VCF by its content, as for local files.
 - **`totals()` no longer consumes the remaining records** of a compressed CSV file when it is called
   during iteration.
+- **`atomic=True` with a URL destination** raises `ValueError` before anything is read or written.
+  - `convert()` wrote to `<url>.tmp`, never renamed it and returned normally. This affected cloud
+    URLs (`s3://`, `gs://`, `az://`, ...) and any URL that Delta, Lance or Zarr open themselves.
+  - `pipeline()` did the same for a Delta or Zarr destination with a URL.
+  - `bulk_convert()` wrote to a local directory named after the URL (`s3:/bucket/...`).
+  - Call `convert()` with `atomic=False`, or write to a local file and upload it. Local destinations
+    are unchanged.
 
 ## [1.2.0] - 2026-11-08
 
