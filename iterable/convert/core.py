@@ -19,6 +19,7 @@ except ImportError:
 from ..exceptions import WriteError
 from ..helpers.detect import is_flat, open_iterable
 from ..helpers.jsonvalues import encode_default
+from ..helpers.open_iterable import CLOUD_STORAGE_SCHEMES, _is_cloud_storage_uri
 from ..helpers.utils import make_flat
 from ..types import BulkConversionResult, CodecArgs, ConversionResult, FileConversionResult, IterableArgs
 from .batch import BatchSelection, arrow_batch_supported, native_batch_supported, select_rows
@@ -73,6 +74,20 @@ def _prepare_atomic_target(tofile: str, atomic: bool) -> tuple[str, str | None]:
         except Exception as e:
             logging.warning(f"Failed to remove existing temporary file '{temp_file}': {e}")
     return temp_file, temp_file
+
+
+def _close_output(it: Any) -> None:
+    """Close the destination; a failure means that the output is incomplete, so it is raised."""
+    try:
+        it.close()
+    except WriteError:
+        raise
+    except Exception as e:
+        raise WriteError(
+            f"Failed to finish the output: {e}",
+            filename=getattr(it, "filename", None),
+            error_code="OUTPUT_CLOSE_FAILED",
+        ) from e
 
 
 def _close_quietly(it: Any, err_msg: str, errors: list[Exception]) -> None:
@@ -665,8 +680,9 @@ def convert(
         FileNotFoundError: If source file doesn't exist
         ValueError: If scan_limit, batch_size, extra_fields or on_write_error are invalid, or
                     atomic=True and the destination is a URL
-        WriteError: If a batch cannot be written (unless on_write_error="skip") or a flat-output
-                    row has fields outside the header (unless extra_fields="ignore")
+        WriteError: If a batch cannot be written (unless on_write_error="skip"), a flat-output
+                    row has fields outside the header (unless extra_fields="ignore") or the
+                    upload to a cloud URL fails
         OSError: If atomic write fails (e.g., cross-filesystem rename)
         Exception: Various exceptions from file I/O operations
 
@@ -788,8 +804,12 @@ def convert(
 
         _report_progress(progress, metrics, it_in, use_totals)
         # Windows cannot replace a file that still has an open handle.
-        _close_quietly(it_out, "Error closing output file", metrics.errors)
-        it_out = None
+        output, it_out = it_out, None
+        if _is_url(tofile):
+            # Closing completes the upload, so there is no object when it fails.
+            _close_output(output)
+        else:
+            _close_quietly(output, "Error closing output file", metrics.errors)
         _finalize_atomic_write(tofile, temp_file, metrics)
 
     except Exception as e:
@@ -809,6 +829,38 @@ def convert(
         errors=metrics.errors,
         rows_skipped=metrics.rows_skipped,
     )
+
+
+def _check_bulk_locations(source: str, dest: str, atomic: bool) -> None:
+    """Refuse the URLs that ``bulk_convert()`` cannot read from or write to.
+
+    Source files are found with local paths, and ``pathlib`` turns ``s3://bucket/dir`` into the local
+    path ``s3:/bucket/dir``. The message for ``source`` has only the scheme, because a database URL can
+    contain a password.
+
+    Raises:
+        ValueError: If ``source`` is a URL, or ``dest`` is a URL that is not a cloud storage URL or
+                    is combined with ``atomic``
+    """
+    if _is_url(source):
+        raise ValueError(
+            "bulk_convert() needs a local path or glob pattern as 'source', got a URL "
+            f"('{_shown_scheme(source)}'). Use convert() for a single cloud or database URL, or download "
+            "the files first."
+        )
+    if _is_url(dest) and not _is_cloud_storage_uri(str(dest)):
+        schemes = ", ".join(f"{scheme}://" for scheme in CLOUD_STORAGE_SCHEMES)
+        raise ValueError(
+            "bulk_convert() needs a local directory or a cloud storage URL as 'dest', got "
+            f"'{_shown_scheme(dest)}'. Supported schemes: {schemes}"
+        )
+    if atomic:
+        _reject_atomic_url(dest, "Use atomic=False, or convert to a local directory and upload the files.")
+
+
+def _shown_scheme(url: str) -> str:
+    """The scheme of a URL for an error message (``s3://...``)."""
+    return f"{str(url).partition('://')[0]}://..."
 
 
 def _discover_files(source: str) -> list[str]:
@@ -847,6 +899,13 @@ def _discover_files(source: str) -> list[str]:
     return []
 
 
+def _join_output_path(dest_dir: str, name: str) -> str:
+    """Path or cloud URL of the file ``name`` in ``dest_dir``."""
+    if _is_url(dest_dir):
+        return f"{dest_dir}{name}" if dest_dir.endswith("/") else f"{dest_dir}/{name}"
+    return str(Path(dest_dir) / name)
+
+
 def _generate_output_filename(
     source_file: str, dest_dir: str, pattern: str | None = None, to_ext: str | None = None
 ) -> str:
@@ -855,7 +914,7 @@ def _generate_output_filename(
 
     Args:
         source_file: Path to source file
-        dest_dir: Output directory path
+        dest_dir: Output directory path or cloud URL
         pattern: Filename pattern (e.g., '{name}.parquet') or None
         to_ext: Target extension (e.g., 'parquet') or None
 
@@ -863,7 +922,6 @@ def _generate_output_filename(
         Full path to output file
     """
     source_path = Path(source_file)
-    dest_path = Path(dest_dir)
 
     if pattern:
         # Use pattern to generate filename
@@ -881,7 +939,7 @@ def _generate_output_filename(
 
         # Replace placeholders in pattern
         output_name = pattern.format(name=name, stem=stem, ext=ext)
-        return str(dest_path / output_name)
+        return _join_output_path(dest_dir, output_name)
     elif to_ext:
         # Use to_ext to replace extension
         # Remove all extensions and add new one
@@ -892,10 +950,10 @@ def _generate_output_filename(
         # Add new extension (with dot)
         new_ext = to_ext if to_ext.startswith(".") else f".{to_ext}"
         output_name = f"{base_name}{new_ext}"
-        return str(dest_path / output_name)
+        return _join_output_path(dest_dir, output_name)
     else:
         # No pattern or extension specified, keep original name
-        return str(dest_path / source_path.name)
+        return _join_output_path(dest_dir, source_path.name)
 
 
 def _convert_file_worker(
@@ -1121,8 +1179,10 @@ def bulk_convert(
     converts each file using the existing `convert()` function, and aggregates results.
 
     Args:
-        source: Glob pattern (e.g., 'data/raw/*.csv.gz'), directory path, or single file path
-        dest: Output directory path where converted files will be written
+        source: Glob pattern (e.g., 'data/raw/*.csv.gz'), directory path, or single file path.
+                Must be local; a URL raises ``ValueError``.
+        dest: Output directory path or cloud URL (e.g., 's3://bucket/dir') where converted files
+              will be written. Credentials go to ``toiterableargs={'storage_options': {...}}``.
         pattern: Filename pattern for output files (e.g., '{name}.parquet').
                 Supports placeholders: {name} (full filename), {stem} (name without extension),
                 {ext} (extension). If None, uses to_ext or keeps original name.
@@ -1142,8 +1202,8 @@ def bulk_convert(
                           Default: 1000. Passed to convert() for each file conversion.
         show_progress: If True, displays a progress bar using tqdm (if available).
                       Ignored if silent=True.
-        atomic: If True, each file conversion uses atomic writes. The destination must be a
-                local directory. Default: False.
+        atomic: If True, each file conversion uses atomic writes. Needs a local ``dest``.
+                Default: False.
         parallel: If True, enable parallel file conversion using threading.
                  Recommended for I/O-bound operations. Default: False.
         workers: Number of worker threads for parallel conversion.
@@ -1162,8 +1222,8 @@ def bulk_convert(
         BulkConversionResult: Object containing aggregated metrics and per-file results
 
     Raises:
-        ValueError: If both pattern and to_ext are None, if dest is not a directory, or if
-                    atomic=True and dest is a URL
+        ValueError: If both pattern and to_ext are None, if source is a URL, if dest is not a
+                    directory or cloud URL, or if atomic=True and dest is a URL
         OSError: If output directory cannot be created
 
     Examples:
@@ -1188,13 +1248,15 @@ def bulk_convert(
         # Convert with atomic writes for production safety
         result = bulk_convert('data/*.csv', 'output/', to_ext='parquet', atomic=True)
 
+        # Upload the converted files to cloud storage
+        result = bulk_convert('data/*.csv', 's3://bucket/dir', to_ext='parquet')
+
         # Keep only the id column of every Parquet file
         result = bulk_convert('in/*.parquet', 'out/', to_ext='jsonl', selection={'columns': ['id']})
     """
     if pattern is None and to_ext is None:
         raise ValueError("Either 'pattern' or 'to_ext' must be specified")
-    if atomic:
-        _reject_atomic_url(dest, "Convert to a local directory and upload the files.")
+    _check_bulk_locations(source, dest, atomic)
 
     source_files = _discover_files(source)
     if not source_files:
@@ -1210,7 +1272,8 @@ def bulk_convert(
             errors=[],
         )
 
-    _ensure_dest_dir(dest)
+    if not _is_url(dest):
+        _ensure_dest_dir(dest)
 
     metrics = _BulkMetrics(start_time=time.time(), total_files=len(source_files))
     should_show_progress = show_progress and not silent and TQDM_AVAILABLE
