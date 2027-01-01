@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Faster InfluxDB Line Protocol, N-Triples and N-Quads parsing.** The character-by-character
+  scans are replaced with regular expressions: about 3.3x faster per line for Line Protocol and
+  2.4x for N-Triples and N-Quads. Records are unchanged.
+
 ## [1.2.0] - 2026-11-08
 
 ### Added

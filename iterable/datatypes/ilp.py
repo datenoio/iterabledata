@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import typing
 from typing import Any
 
@@ -7,93 +8,41 @@ from ..base import BaseCodec, BaseFileIterable
 from ..helpers.utils import rowincount
 from ..types import Row
 
-
-def _append_part_char(measurement_part: str, fields_part: str, current_part: str, char: str) -> tuple[str, str]:
-    """Append a character to the active raw part (measurement or fields)."""
-    if current_part == "measurement":
-        return measurement_part + char, fields_part
-    if current_part == "fields":
-        return measurement_part, fields_part + char
-    return measurement_part, fields_part
-
-
-def _handle_space(line: str, i: int, current_part: str) -> tuple[str, str | None, bool]:
-    """Handle a space outside quotes during the character scan.
-
-    Returns (current_part, timestamp_part, consumed):
-    - timestamp_part set means the remaining text is the timestamp; caller breaks
-    - consumed=False means the space itself must be appended to the active part
-    """
-    remaining = line[i + 1 :].strip()
-    if current_part == "measurement":
-        # Check if next part has = (indicating fields)
-        if "=" in remaining:
-            # Next part is fields
-            return "fields", None, True
-        # Might be timestamp or just part of measurement
-        return current_part, None, False
-    # current_part == "fields": check if remaining looks like a timestamp
-    # (all digits, or long without '=')
-    if remaining and (remaining.isdigit() or ("=" not in remaining and len(remaining) > 10)):
-        return current_part, remaining, True
-    # Still part of fields (quoted string with space)
-    return current_part, None, False
+# Runs of spaces outside quotes. Escaped characters and whole quoted strings are consumed as
+# single matches, so a match that starts with a space is always a separator candidate. An
+# unclosed quote runs to the end of the line.
+_SCAN_RE = re.compile(r'\\.|"[^"\\]*(?:\\.[^"\\]*)*(?:"|\\?\Z)| +', re.DOTALL)
 
 
 def _split_line_parts(line: str) -> tuple[str, str, str | None]:
-    """Scan a line into (measurement_part, fields_part, timestamp_part).
+    """Split a line into (measurement_part, fields_part, timestamp_part).
 
-    Character-by-character scan honoring double quotes and backslash escapes;
-    escaped characters and quotes are kept verbatim in the raw parts. Parts are
-    stripped before returning.
+    Only spaces outside double quotes and not escaped with a backslash separate parts. The
+    first one with a '=' somewhere after it starts the fields. A later one starts the timestamp
+    when the rest of the line is all digits, or has no '=' and is longer than 10 characters;
+    otherwise the space belongs to the field value. Escapes and quotes are kept verbatim in the
+    raw parts. Parts are stripped before returning.
     """
-    measurement_part = ""
-    fields_part = ""
-    timestamp_part = None
+    last_eq = line.rfind("=")
+    fields_start = -1
 
-    i = 0
-    in_quotes = False
-    escape_next = False
-    current_part = "measurement"  # measurement, fields, timestamp
-
-    while i < len(line):
-        char = line[i]
-
-        if escape_next:
-            escape_next = False
-            measurement_part, fields_part = _append_part_char(measurement_part, fields_part, current_part, char)
-            i += 1
+    for match in _SCAN_RE.finditer(line):
+        pos = match.start()
+        if line[pos] != " ":
             continue
+        if pos < last_eq:
+            if fields_start == -1:
+                fields_start = pos + 1
+        elif fields_start == -1:
+            break  # No '=' ahead: the whole line is the measurement part
+        else:
+            remaining = line[pos + 1 :].strip()
+            if remaining.isdigit() or len(remaining) > 10:
+                return line[: fields_start - 1].strip(), line[fields_start:pos].strip(), remaining
 
-        if char == "\\":
-            escape_next = True
-            measurement_part, fields_part = _append_part_char(measurement_part, fields_part, current_part, char)
-            i += 1
-            continue
-
-        if char == '"':
-            in_quotes = not in_quotes
-            measurement_part, fields_part = _append_part_char(measurement_part, fields_part, current_part, char)
-            i += 1
-            continue
-
-        if char == " " and not in_quotes:
-            current_part, timestamp_part, consumed = _handle_space(line, i, current_part)
-            if timestamp_part is not None:
-                break
-            if not consumed:
-                measurement_part, fields_part = _append_part_char(measurement_part, fields_part, current_part, char)
-            i += 1
-            continue
-
-        # Regular character
-        measurement_part, fields_part = _append_part_char(measurement_part, fields_part, current_part, char)
-        i += 1
-
-    # Clean up
-    if timestamp_part:
-        timestamp_part = timestamp_part.strip()
-    return measurement_part.strip(), fields_part.strip(), timestamp_part
+    if fields_start == -1:
+        return line.strip(), "", None
+    return line[: fields_start - 1].strip(), line[fields_start:].strip(), None
 
 
 def _parse_measurement_and_tags(measurement_part: str) -> tuple[str, dict]:
@@ -130,12 +79,10 @@ def _parse_measurement_and_tags(measurement_part: str) -> tuple[str, dict]:
 
 def _find_closing_quote(fields_part: str, quote_start: int) -> int:
     """Locate the closing quote of a quoted field value, skipping escaped quotes."""
-    quote_end = quote_start + 1
-    while quote_end < len(fields_part):
-        if fields_part[quote_end] == '"' and (quote_end == quote_start + 1 or fields_part[quote_end - 1] != "\\"):
-            break
-        quote_end += 1
-    return quote_end
+    quote_end = fields_part.find('"', quote_start + 1)
+    while quote_end != -1 and fields_part[quote_end - 1] == "\\":
+        quote_end = fields_part.find('"', quote_end + 1)
+    return quote_end if quote_end != -1 else len(fields_part)
 
 
 def _read_field_value(fields_part: str, value_start: int) -> tuple[str, int]:
@@ -207,6 +154,8 @@ def unescape_value(value: str) -> str:
     """Unescape InfluxDB Line Protocol values"""
     # In ILP, commas, spaces, and equals signs need to be escaped
     # But for simplicity, we'll handle basic cases
+    if "\\" not in value:
+        return value
     return value.replace("\\,", ",").replace("\\ ", " ").replace("\\=", "=")
 
 
@@ -222,11 +171,25 @@ def parse_field_value(value: str):
     if not value:
         return None
 
+    first = value[0]
+
+    # String values (quoted)
+    if first == '"':
+        if not value.endswith('"'):
+            return value
+        # Unescape string
+        value = value[1:-1]
+        if "\\" not in value:
+            return value
+        return value.replace('\\"', '"').replace("\\n", "\n").replace("\\t", "\t")
+
     # Boolean values
-    if value.lower() in ("t", "true"):
-        return True
-    if value.lower() in ("f", "false"):
-        return False
+    if first in "tTfF":
+        lowered = value.lower()
+        if lowered in ("t", "true"):
+            return True
+        if lowered in ("f", "false"):
+            return False
 
     # Integer values (end with 'i')
     if value.endswith("i"):
@@ -234,11 +197,6 @@ def parse_field_value(value: str):
             return int(value[:-1])
         except ValueError:
             pass
-
-    # String values (quoted)
-    if value.startswith('"') and value.endswith('"'):
-        # Unescape string
-        return value[1:-1].replace('\\"', '"').replace("\\n", "\n").replace("\\t", "\t")
 
     # Float values
     try:

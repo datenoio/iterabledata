@@ -182,6 +182,57 @@ class TestQuirkyBehaviors:
         assert result["fields"] == {"x": "1\\"}
 
 
+class TestPartSplitting:
+    """Which spaces separate the measurement, fields and timestamp parts."""
+
+    def test_quoted_spaces_do_not_start_timestamp(self):
+        result = parse_line_protocol('m note="a 12345678901234567890 b",x=2i 1700000000000000000')
+        assert result["fields"] == {"note": "a 12345678901234567890 b", "x": 2}
+        assert result["time"] == "1700000000000000000"
+
+    def test_timestamp_after_escaped_quote_in_string(self):
+        result = parse_line_protocol('m note="a\\" 1 b" 1700000000000000000')
+        assert result["fields"] == {"note": 'a" 1 b'}
+        assert result["time"] == "1700000000000000000"
+
+    def test_timestamp_after_escaped_backslash_closing_string(self):
+        result = parse_line_protocol('m x=1,note="a\\\\" 1700000000000000000')
+        assert result["fields"] == {"x": 1.0, "note": "a\\\\"}
+        assert result["time"] == "1700000000000000000"
+
+    def test_unclosed_quote_swallows_timestamp(self):
+        result = parse_line_protocol('m note="abc 1700000000000000000')
+        assert result["fields"] == {"note": '"abc 1700000000000000000'}
+        assert "time" not in result
+
+    def test_unclosed_quote_with_trailing_backslash(self):
+        result = parse_line_protocol('m note="abc d\\')
+        assert result["fields"] == {"note": '"abc d\\'}
+
+    def test_quoted_space_in_measurement(self):
+        result = parse_line_protocol('"my m",t=1 x=1')
+        assert result == {"measurement": '"my m"', "tags": {"t": "1"}, "fields": {"x": 1.0}}
+
+    def test_escaped_space_in_measurement(self):
+        result = parse_line_protocol("my\\ m x=1 5")
+        assert result == {"measurement": "my\\ m", "tags": {}, "fields": {"x": 1.0}, "time": "5"}
+
+    def test_no_fields_keeps_spaces_in_measurement(self):
+        result = parse_line_protocol("m 1700000000000000000")
+        assert result == {"measurement": "m 1700000000000000000", "tags": {}, "fields": {}}
+
+    def test_equals_only_inside_quotes_starts_fields(self):
+        result = parse_line_protocol('m "a=b" 123')
+        assert result["measurement"] == "m"
+        assert result["fields"] == {'"a': 'b"'}
+        assert result["time"] == "123"
+
+    def test_spaces_before_timestamp(self):
+        result = parse_line_protocol("m x=1   123")
+        assert result["fields"] == {"x": 1.0}
+        assert result["time"] == "123"
+
+
 class TestIterableIntegration:
     def test_read_skips_malformed_lines(self, tmp_path):
         """ILPIterable.read with skip_empty=True skips unparseable lines."""

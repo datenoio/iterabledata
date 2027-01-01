@@ -1,11 +1,21 @@
 from __future__ import annotations
 
+import re
 import typing
 from typing import Any
 
 from ..base import BaseCodec, BaseFileIterable
 from ..helpers.utils import rowincount
 from ..types import Row
+
+# A term: a run of characters up to a space or tab that is not escaped and not inside double
+# quotes. An unclosed quote runs to the end of the line.
+_TERM_RE = re.compile(r'(?:[^ \t"\\]+|\\.?|"[^"\\]*(?:\\.[^"\\]*)*(?:"|\\?\Z))+', re.DOTALL)
+
+
+def split_terms(line: str) -> list[str]:
+    """Split an N-Triples or N-Quads line into raw terms, keeping quotes and escapes verbatim."""
+    return [term for term in map(str.strip, _TERM_RE.findall(line)) if term]
 
 
 class NTriplesIterable(BaseFileIterable):
@@ -71,19 +81,17 @@ class NTriplesIterable(BaseFileIterable):
             return {"type": "uri", "value": s[1:-1]}
         elif s.startswith('"'):
             # Literal
-            # Handle escaped quotes and find the end
-            end_quote = -1
-            i = 1
-            while i < len(s):
-                if s[i] == '"' and (i == 0 or s[i - 1] != "\\"):
-                    end_quote = i
-                    break
-                i += 1
+            # Find the closing quote, skipping escaped ones
+            end_quote = s.find('"', 1)
+            while end_quote != -1 and s[end_quote - 1] == "\\":
+                end_quote = s.find('"', end_quote + 1)
 
             if end_quote == -1:
                 return {"type": "literal", "value": s[1:], "datatype": None, "language": None}
 
-            value = s[1:end_quote].replace('\\"', '"').replace("\\n", "\n").replace("\\r", "\r").replace("\\t", "\t")
+            value = s[1:end_quote]
+            if "\\" in value:
+                value = value.replace('\\"', '"').replace("\\n", "\n").replace("\\r", "\r").replace("\\t", "\t")
             rest = s[end_quote + 1 :].strip()
 
             if rest.startswith("^^<"):
@@ -117,44 +125,22 @@ class NTriplesIterable(BaseFileIterable):
             line = line[:-1].strip()
 
         # Split by whitespace, but handle quoted strings
-        parts = []
-        current = ""
-        in_quotes = False
-        escape_next = False
-
-        for char in line:
-            if escape_next:
-                current += char
-                escape_next = False
-            elif char == "\\":
-                escape_next = True
-                current += char
-            elif char == '"' and not escape_next:
-                in_quotes = not in_quotes
-                current += char
-            elif char in [" ", "\t"] and not in_quotes:
-                if current.strip():
-                    parts.append(current.strip())
-                    current = ""
-            else:
-                current += char
-
-        if current.strip():
-            parts.append(current.strip())
+        parts = split_terms(line)
 
         if len(parts) < 3:
             return {"raw_line": line}
 
         subject = self._parse_uri_or_literal(parts[0])
         predicate = self._parse_uri_or_literal(parts[1])
-        obj = self._parse_uri_or_literal(" ".join(parts[2:]))  # Object might contain spaces
+        raw_object = " ".join(parts[2:])  # Object might contain spaces
+        obj = self._parse_uri_or_literal(raw_object)
 
         return {
             "subject": subject.get("value", parts[0]),
             "subject_type": subject.get("type", "unknown"),
             "predicate": predicate.get("value", parts[1]),
             "predicate_type": predicate.get("type", "unknown"),
-            "object": obj.get("value", " ".join(parts[2:])),
+            "object": obj.get("value", raw_object),
             "object_type": obj.get("type", "unknown"),
             "object_datatype": obj.get("datatype"),
             "object_language": obj.get("language"),

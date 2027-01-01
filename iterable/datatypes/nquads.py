@@ -5,7 +5,7 @@ from typing import Any
 
 from ..base import BaseCodec
 from ..types import Row
-from .ntriples import NTriplesIterable
+from .ntriples import NTriplesIterable, split_terms
 
 
 class NQuadsIterable(NTriplesIterable):
@@ -46,30 +46,7 @@ class NQuadsIterable(NTriplesIterable):
             line = line[:-1].strip()
 
         # Split by whitespace, but handle quoted strings
-        parts = []
-        current = ""
-        in_quotes = False
-        escape_next = False
-
-        for char in line:
-            if escape_next:
-                current += char
-                escape_next = False
-            elif char == "\\":
-                escape_next = True
-                current += char
-            elif char == '"' and not escape_next:
-                in_quotes = not in_quotes
-                current += char
-            elif char in [" ", "\t"] and not in_quotes:
-                if current.strip():
-                    parts.append(current.strip())
-                    current = ""
-            else:
-                current += char
-
-        if current.strip():
-            parts.append(current.strip())
+        parts = split_terms(line)
 
         if len(parts) < 3:
             return {"raw_line": line}
