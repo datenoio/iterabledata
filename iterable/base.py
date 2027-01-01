@@ -1,6 +1,7 @@
 """Base iterable classes for IterableData."""
 
 import inspect
+import io
 import json
 import typing
 import warnings
@@ -235,6 +236,9 @@ class BaseFileIterable(BaseIterable):
     infers_columns_from_first_batch = False
     # ``newline`` for text wrappers over codec streams; ``None`` is universal-newline mode.
     text_newline: str | None = None
+    # Binary stream that ``open_iterable()`` opened itself (a cloud URL): ``close()`` closes it,
+    # which completes an upload. Streams passed in by the caller stay open.
+    _owned_stream: typing.IO[Any] | None = None
 
     def __init__(
         self,
@@ -281,6 +285,7 @@ class BaseFileIterable(BaseIterable):
         self.mode = mode
         self.codec = codec
         self.fobj: typing.IO[Any] | None = None
+        self._owned_stream = options.pop("_owned_stream", None)
         if self.binary:
             self.datamode = "binary"
 
@@ -353,6 +358,8 @@ class BaseFileIterable(BaseIterable):
         if stream is not None:
             self.stype = ITERABLE_TYPE_STREAM
             self.fobj = stream
+            if self._owned_stream is not None and self.datamode == "text":
+                self.fobj = io.TextIOWrapper(stream, encoding=self.encoding, newline=self.text_newline)
         elif filename is not None:
             self.stype = ITERABLE_TYPE_FILE
             self.filename = filename
@@ -623,6 +630,9 @@ class BaseFileIterable(BaseIterable):
         """
         if self.fobj is None:
             return True
+        if self._owned_stream is not None and self.mode in ["w", "wb"]:
+            # An upload cannot go back to its start, as with a codec that is written to.
+            return False
         # Check if stream is seekable
         if hasattr(self.fobj, "seekable") and not self.fobj.seekable():
             # A fresh stream positioned at the start needs no rewind (this
@@ -717,12 +727,18 @@ class BaseFileIterable(BaseIterable):
         - For file-based sources: closes the file object
         - For codec-based sources: closes the wrapper (to flush buffers) then the codec
         - For stream-based sources: no cleanup (streams are managed externally)
+        - For cloud URLs: closes the wrapper, the codec and the stream that was opened for the URL
 
         Errors from a codec are ignored when reading. When writing they mean that the
         compressed output is incomplete, so the first one is raised after the cleanup.
+
+        Raises:
+            Exception: If compressed output or a cloud upload cannot be completed.
         """
         failure: Exception | None = None
-        if self.stype == ITERABLE_TYPE_FILE:
+        if self._owned_stream is not None:
+            self._close_owned_source()
+        elif self.stype == ITERABLE_TYPE_FILE:
             if self.fobj is not None:
                 self.fobj.close()
                 self.fobj = None
@@ -747,6 +763,27 @@ class BaseFileIterable(BaseIterable):
         self._closed = True
         if failure is not None and not already_closed and self.mode in ("w", "wb", "wr"):
             raise failure
+
+    def _close_owned_source(self) -> None:
+        """Close the text wrapper, the codec and the stream opened for a cloud URL, in this order.
+
+        Everything is closed even after a failure. When writing, the first error is raised then:
+        the object in the cloud is missing or incomplete.
+        """
+        resources = (self.fobj, self.codec, self._owned_stream)
+        self.fobj = None
+        self._owned_stream = None
+        self._closed = True
+        first_error: Exception | None = None
+        for resource in resources:
+            if resource is None:
+                continue
+            try:
+                resource.close()
+            except Exception as e:
+                first_error = first_error or e
+        if first_error is not None and self.mode in ["w", "wb"]:
+            raise first_error
 
     def __iter__(self) -> typing.Iterator[Row]:
         """Iterator with optional read-ahead caching and validation hooks.
