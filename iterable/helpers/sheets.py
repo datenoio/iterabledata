@@ -1,9 +1,51 @@
-"""Options shared by the spreadsheet readers (XLSX, XLS, ODS)."""
+"""Options and compressed files shared by the spreadsheet formats (XLSX, XLS, ODS)."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from typing import Any
+import io
+from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from ..base import BaseFileIterable
+
+
+def document_source(iterable: BaseFileIterable) -> Any:
+    """What a spreadsheet library loads: the file name, or the decompressed document in memory.
+
+    Spreadsheet documents are ZIP archives, which are read from their end. Codec streams cannot
+    seek there, or only by decompressing everything first.
+    """
+    codec = iterable.codec
+    if codec is None:
+        return iterable.filename
+    codec.open()
+    try:
+        return io.BytesIO(codec.fileobj().read())
+    finally:
+        codec.close()
+
+
+def save_document(iterable: BaseFileIterable, save: Callable[[Any], Any]) -> None:
+    """Write a spreadsheet document with ``save(target)`` to the output of ``iterable``.
+
+    Codec streams cannot seek back as the ZIP writer does, so a compressed document is built in
+    memory. The codec is opened after that and stays open: ``close()`` of the iterable finishes it.
+    """
+    codec = iterable.codec
+    if codec is None:
+        save(iterable.filename if iterable.filename is not None else iterable.fobj)
+        return
+    document = io.BytesIO()
+    save(document)
+    codec.open()
+    iterable.fobj = codec.fileobj()
+    try:
+        iterable.fobj.write(document.getvalue())
+    except Exception:
+        # Released here, so that a repeated ``close()`` does not write next to the old stream.
+        iterable._close_codec_source()
+        raise
 
 
 def sheet_options(

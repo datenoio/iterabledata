@@ -22,7 +22,7 @@ from typing import Any
 
 from ..base import BaseCodec, BaseFileIterable
 from ..exceptions import ReadError
-from ..helpers.sheets import resolve_page, row_with_rest, sheet_options
+from ..helpers.sheets import document_source, resolve_page, row_with_rest, save_document, sheet_options
 from ..types import Row
 
 
@@ -70,7 +70,7 @@ class ODSIterable(BaseFileIterable):
 
         if HAS_ODF:
             # Using odfpy library
-            self.doc = load(self.filename)
+            self.doc = load(document_source(self))
             self.sheets = [sheet for sheet in self.doc.spreadsheet.getElementsByType(Table)]
             names = [sheet.getAttribute("name") or f"Sheet{i}" for i, sheet in enumerate(self.sheets)]
             index = resolve_page(self.page, names)
@@ -99,7 +99,7 @@ class ODSIterable(BaseFileIterable):
                 self.pos += 1
         else:
             # Using pyexcel_ods3 library
-            self.data = pyexcel_ods3.get_data(self.filename)
+            self.data = pyexcel_ods3.get_data(document_source(self))
             sheet_names = list(self.data.keys())
             index = resolve_page(self.page, sheet_names)
             if index >= len(sheet_names):
@@ -152,12 +152,8 @@ class ODSIterable(BaseFileIterable):
         Returns:
             list[str]: List of sheet names, or empty list if no sheets.
         """
-        target_filename = filename if filename is not None else self.filename
-        if target_filename is None:
-            return None
-
         # If document is already open and using same file, reuse it
-        if filename is None and hasattr(self, "doc") and self.doc is not None:
+        if filename is None and (hasattr(self, "doc") or hasattr(self, "data")):
             if HAS_ODF:
                 return [
                     sheet.getAttribute("name") or f"Sheet{i}"
@@ -167,6 +163,9 @@ class ODSIterable(BaseFileIterable):
                 return list(self.data.keys()) if hasattr(self, "data") else []
 
         # Otherwise, open temporarily
+        target_filename = filename if filename is not None else self.filename
+        if target_filename is None:
+            return None
         if HAS_ODF:
             doc = load(target_filename)
             try:
@@ -240,14 +239,13 @@ class ODSIterable(BaseFileIterable):
                 table.addElement(row)
                 for key in self._write_keys:
                     row.addElement(self._make_cell(record.get(key)))
-            target = self.filename if self.filename is not None else self.fobj
-            doc.save(target)
+            save_document(self, doc.save)
         else:
             # pyexcel_ods3 fallback: string cells only
             rows = [list(self._write_keys)] if self._write_keys else []
             for record in self._write_rows:
                 rows.append([record.get(key) for key in self._write_keys])
-            pyexcel_ods3.save_data(self.filename, {"Sheet1": rows})
+            save_document(self, lambda target: pyexcel_ods3.save_data(target, {"Sheet1": rows}))
 
     @staticmethod
     def _make_cell(value: Any) -> TableCell:

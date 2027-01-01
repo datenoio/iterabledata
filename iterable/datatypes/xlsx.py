@@ -6,7 +6,7 @@ from typing import Any
 from openpyxl import Workbook, load_workbook
 
 from ..base import DEFAULT_BULK_NUMBER, BaseCodec, BaseFileIterable
-from ..helpers.sheets import resolve_page, row_with_rest, sheet_options
+from ..helpers.sheets import document_source, resolve_page, row_with_rest, save_document, sheet_options
 
 _BLANK_HEADER_TOKENS = frozenset({"", "none", "null", "<na>", "nan"})
 
@@ -73,7 +73,7 @@ class XLSXIterable(BaseFileIterable):
             self._write_keys: list[str] = list(self.keys) if self.keys else []
             return
         # read_only avoids loading the whole workbook into memory.
-        self.workbook = load_workbook(self.filename, read_only=True)
+        self.workbook = load_workbook(document_source(self), read_only=True)
         self.sheet = self.workbook[self.workbook.sheetnames[resolve_page(self.page, self.workbook.sheetnames)]]
         self._total_rows = self.sheet.max_row
         self.pos = self.start_line
@@ -216,8 +216,7 @@ class XLSXIterable(BaseFileIterable):
                 else:
                     row.append(str(value))
             sheet.append(row)
-        target = self.filename if self.filename is not None else self.fobj
-        workbook.save(target)
+        save_document(self, workbook.save)
         workbook.close()
 
     def write(self, record: dict) -> None:
