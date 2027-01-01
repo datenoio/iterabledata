@@ -5,7 +5,8 @@ from typing import Any
 import zstandard as zstd
 
 from ..base import BaseCodec
-from ._stream import get_underlying_fileobj
+from ..helpers.output import open_output
+from ._stream import close_base_file, get_underlying_fileobj
 from .profiles import profile_options, resolve_profile
 
 # Zstandard file object doesn't support file seek so reset rewritten to close and open file
@@ -60,8 +61,7 @@ class ZSTDCodec(BaseCodec):
                 self._fileobj = zstd.open(self.filename, mode=self.mode)
             else:
                 # Writing: open file and wrap with compressor to use compression level
-                file_mode = "wb" if "b" in self.mode else "w"
-                self._base_file = open(self.filename, file_mode)
+                self._base_file = open_output(self.filename, "wb")
                 cctx = zstd.ZstdCompressor(level=self.compression_level)
                 self._fileobj = cctx.stream_writer(self._base_file)
         else:
@@ -73,12 +73,12 @@ class ZSTDCodec(BaseCodec):
         self._fileobj = self.open()
 
     def close(self) -> None:
-        if self._fileobj is not None:
-            self._fileobj.close()
-            self._fileobj = None
-        if getattr(self, "_base_file", None) is not None:
-            self._base_file.close()
-            self._base_file = None
+        try:
+            if self._fileobj is not None:
+                self._fileobj.close()
+                self._fileobj = None
+        finally:
+            close_base_file(self)
 
     @staticmethod
     def id():

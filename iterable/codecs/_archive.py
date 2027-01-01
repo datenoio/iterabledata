@@ -35,9 +35,7 @@ def select_member(codec: Any, names: Iterable[str], kind: str) -> str:
             )
         return chosen[0]
     if not members:
-        raise ReadError(
-            f"{kind} archive holds no files", filename=codec.filename, error_code="RESOURCE_REQUIREMENT_NOT_MET"
-        )
+        raise ReadError(f"The {kind} archive contains no files", filename=codec.filename, error_code="EMPTY_ARCHIVE")
     if len(members) > 1 and not codec._warned:
         codec._warned = True
         warnings.warn(

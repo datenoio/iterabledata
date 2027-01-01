@@ -40,6 +40,8 @@ The LTSV implementation:
 - Converts all values to strings
 - Handles None values as empty strings
 - Joins fields with tab characters
+- Raises `WriteError` for a tab or a line break in a value, and also for `:` in a label: LTSV has no
+  escape for them
 
 ### Key Features
 

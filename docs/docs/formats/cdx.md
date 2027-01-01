@@ -24,6 +24,10 @@ The CDX implementation:
 Writing support:
 - Writes space-separated CDX lines using the configured `keys`
 - Quotes fields that contain spaces
+- Raises `WriteError` for a double quote or a line break in a value, which CDX cannot represent, and for
+  a record with none of the `keys`
+- `convert()` keeps the standard column order when all fields are standard ones. Other fields are
+  written in alphabetical order, and the file does not name them: pass `keys` to choose the order
 
 ### Key Features
 

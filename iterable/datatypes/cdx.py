@@ -4,7 +4,8 @@ import typing
 from typing import Any
 
 from ..base import BaseCodec, BaseFileIterable
-from ..helpers.utils import rowincount
+from ..exceptions import WriteError
+from ..helpers.utils import checked_text, rowincount
 from ..types import Row
 
 
@@ -25,6 +26,18 @@ class CDXIterable(BaseFileIterable):
     """
 
     datamode = "text"
+    # Standard CDX field names (CDX-11 format), in the order of the columns
+    standard_keys = (
+        "url",
+        "timestamp",
+        "original_url",
+        "mime_type",
+        "status_code",
+        "checksum",
+        "redirect",
+        "filename",
+        "offset",
+    )
 
     def __init__(
         self,
@@ -38,18 +51,7 @@ class CDXIterable(BaseFileIterable):
         if options is None:
             options = {}
         super().__init__(filename, stream, codec=codec, binary=False, mode=mode, encoding=encoding, options=options)
-        # Standard CDX field names (CDX-11 format)
-        self.keys = [
-            "url",
-            "timestamp",
-            "original_url",
-            "mime_type",
-            "status_code",
-            "checksum",
-            "redirect",
-            "filename",
-            "offset",
-        ]
+        self.keys = list(self.standard_keys)
         if "keys" in options:
             self.keys = options["keys"]
         self.pos = 0
@@ -101,18 +103,21 @@ class CDXIterable(BaseFileIterable):
             parts = []
             current = ""
             in_quotes = False
+            quoted = False  # A quoted field can be empty
 
             for char in line:
                 if char == '"':
                     in_quotes = not in_quotes
+                    quoted = True
                 elif char == " " and not in_quotes:
-                    if current:
+                    if current or quoted:
                         parts.append(current)
                         current = ""
+                        quoted = False
                 else:
                     current += char
 
-            if current:
+            if current or quoted:
                 parts.append(current)
 
             # Pad or truncate to match expected number of keys
@@ -134,15 +139,22 @@ class CDXIterable(BaseFileIterable):
                 return  # Don't write invalid row
             record = validated
 
-        # Write fields in order, space-separated
-        # Quote fields that contain spaces
-        def quote_field(value):
-            value = str(value) if value is not None else ""
-            if " " in value or value == "":
-                return f'"{value}"'
-            return value
+        if not any(key in record for key in self.keys):
+            raise WriteError(
+                f"The record has none of the CDX fields {list(self.keys)}, only {list(record)}; "
+                "pass the names of its fields as the 'keys' option",
+                filename=self.filename,
+                error_code="INVALID_VALUE",
+            )
 
-        parts = [quote_field(record.get(key, "")) for key in self.keys]
+        # Write fields in order, space-separated
+        # Quote fields that contain spaces; a quote itself has no escape
+        def quote_field(key):
+            value = record.get(key)
+            text = "" if value is None else checked_text(value, f"CDX value of {key!r}", '"\n\r', self.filename)
+            return f'"{text}"' if " " in text or text == "" else text
+
+        parts = [quote_field(key) for key in self.keys]
         line = " ".join(parts) + "\n"
         self.fobj.write(line)
 

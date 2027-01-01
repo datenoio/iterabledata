@@ -27,7 +27,7 @@ def test_missing_py7zr(monkeypatch, tmp_path):
 
 def test_writing_raises_and_creates_nothing(tmp_path):
     target = tmp_path / "a.csv.7z"
-    with pytest.raises(WriteNotSupportedError, match="read-only"):
+    with pytest.raises(WriteNotSupportedError, match="can only be read"):
         open_iterable(str(target), mode="w")
     assert not target.exists()
 
@@ -112,7 +112,7 @@ class Test7Z:
         codec.close()
 
     def test_archive_without_files(self, tmp_path):
-        with pytest.raises(ReadError, match="7z archive holds no files"):
+        with pytest.raises(ReadError, match="7z archive contains no files"):
             open_iterable(self._write(tmp_path / "a.csv.7z", []))
 
     def test_damaged_data_raises(self, tmp_path):

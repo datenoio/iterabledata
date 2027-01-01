@@ -10,6 +10,21 @@ from ..base import BaseCodec, BaseFileIterable
 from ..exceptions import WriteError
 from ..types import Row
 
+# Headers that are written; the keys of a record are compared in lower case.
+_HEADERS = {
+    "from",
+    "to",
+    "cc",
+    "bcc",
+    "subject",
+    "date",
+    "message-id",
+    "in-reply-to",
+    "references",
+    "reply-to",
+    "sender",
+}
+
 
 class MBOXIterable(BaseFileIterable):
     def __init__(
@@ -45,7 +60,7 @@ class MBOXIterable(BaseFileIterable):
                     filename=None,
                     error_code="RESOURCE_REQUIREMENT_NOT_MET",
                 )
-            self.mbox = mailbox.mbox(self.filename, create=True)
+            self.mbox = None
 
     @staticmethod
     def id() -> str:
@@ -143,25 +158,28 @@ class MBOXIterable(BaseFileIterable):
 
         msg = email.message.EmailMessage()
 
-        # Set headers
+        used = False
         for key, value in record.items():
-            if key.lower() in [
-                "from",
-                "to",
-                "cc",
-                "bcc",
-                "subject",
-                "date",
-                "message-id",
-                "in-reply-to",
-                "references",
-                "reply-to",
-                "sender",
-            ]:
-                msg[key] = str(value)
-            elif key == "body" or key == "body_text":
-                msg.set_content(str(value))
+            if key.lower() in _HEADERS:
+                used = True
+                if value is not None:
+                    msg[key] = str(value)
+            elif key in ("body", "body_text"):
+                used = True
+                if value is not None:
+                    msg.set_content(str(value))
+        if not used:
+            raise WriteError(
+                f"MBOX messages need a 'body' or a header such as 'from' or 'subject', "
+                f"got a record with the keys {list(record)}",
+                filename=self.filename,
+                error_code="INVALID_VALUE",
+            )
 
+        if self.mbox is None:
+            # ``mailbox`` opens the path itself and adds to what it finds there.
+            self._commit_output()
+            self.mbox = mailbox.mbox(self.filename, create=True)
         self.mbox.add(msg)
         self.mbox.flush()
 
@@ -172,6 +190,6 @@ class MBOXIterable(BaseFileIterable):
 
     def close(self):
         """Close MBOX file"""
-        if hasattr(self, "mbox"):
+        if getattr(self, "mbox", None) is not None:
             self.mbox.close()
         super().close()

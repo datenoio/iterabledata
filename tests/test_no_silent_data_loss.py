@@ -496,3 +496,139 @@ def test_bulk_convert_rejects_colliding_outputs_in_the_cloud(tmp_path):
     with pytest.raises(ValueError, match="c.json"):
         bulk_convert(str(tmp_path / "[xz]" / "*.csv"), "s3://bucket/dir", to_ext="json")
     _check_output_collisions({"x/c.csv": "s3://bucket/dir/c.json", "y/C.csv": "s3://bucket/dir/C.json"})
+
+
+# -- Records that a text format cannot hold --------------------------------------
+
+POINT = {"type": "Point", "coordinates": [1.0, 2.0]}
+SHAPED = {
+    "ilp": {"measurement": "m", "tags": {"t": "a"}, "fields": {"f": 1}},
+    "nt": {"subject": "http://s", "predicate": "http://p", "object": "o"},
+    "nq": {"subject": "http://s", "predicate": "http://p", "object": "o"},
+    "kml": {"type": "Feature", "properties": {"name": "a"}, "geometry": POINT},
+    "gml": {"type": "Feature", "properties": {"name": "a"}, "geometry": POINT},
+    "libsvm": {"label": 1, "features": {1: 0.5}},
+    "mbox": {"from": "a@example.com", "subject": "s", "body": "b"},
+    "cdx": {"url": "http://s", "timestamp": "2024"},
+    "xyz": {"element": "C", "x": 1.0, "y": 2.0, "z": 3.0},
+    "pdb": {"name": "CA", "x": 1.0, "y": 2.0, "z": 3.0},
+    "ltsv": {"a": "b"},
+    "vcf": {"fn": "a"},
+}
+
+
+def _need(ext):
+    if ext in ("kml", "gml"):
+        pytest.importorskip("lxml")
+    elif ext == "vcf":
+        pytest.importorskip("vobject")
+
+
+def _write_row(path, row, **iterableargs):
+    with open_iterable(str(path), mode="w", iterableargs=iterableargs) as destination:
+        destination.write(row)
+
+
+@pytest.mark.parametrize("ext", ["ilp", "nt", "nq", "kml", "gml", "libsvm", "mbox", "xyz", "pdb"])
+def test_flat_row_is_not_written_as_an_empty_record(tmp_path, ext):
+    _need(ext)
+    source = _write_jsonl(tmp_path / "in.jsonl", [{"id": 1, "city": "x"}])
+    out = tmp_path / f"out.{ext}"
+    out.write_bytes(b"old")
+    with pytest.raises(WriteError, match="id"):
+        convert(source, str(out), atomic=True)
+    assert out.read_bytes() == b"old"
+
+
+def test_cdx_row_without_known_fields_raises(tmp_path):
+    with pytest.raises(WriteError, match="keys"):
+        _write_row(tmp_path / "out.cdx", {"id": 1})
+
+
+@pytest.mark.parametrize(
+    ("ext", "change"),
+    [
+        ("ilp", {"measurement": None}),
+        ("ilp", {"fields": {"f": None}}),
+        ("nt", {"subject": ""}),
+        ("nt", {"object": None}),
+        ("nt", {"subject": "http://s\nx"}),
+        ("nq", {"predicate": None}),
+        ("kml", {"geometry": {"type": "MultiPoint", "coordinates": [[1.0, 2.0]]}}),
+        ("gml", {"geometry": {"type": "MultiPoint", "coordinates": [[1.0, 2.0]]}}),
+        ("libsvm", {"label": None}),
+        ("libsvm", {"label": "spam"}),
+        ("libsvm", {"features": {"a": 1}}),
+        ("libsvm", {"features": {1: "x y"}}),
+        ("mbox", {"subject": "a\nb"}),
+        ("ltsv", {"a": "x\ny"}),
+        ("ltsv", {"a": "x\ty"}),
+        ("ltsv", {"a:b": "x"}),
+        ("ltsv", {"a\n": "x"}),
+        ("cdx", {"url": "a\nb"}),
+        ("cdx", {"url": 'a "b" c'}),
+        ("xyz", {"x": None}),
+        ("xyz", {"element": "C\nN"}),
+        ("xyz", {"element": ""}),
+        ("xyz", {"charge": "a b"}),
+        ("xyz", {"charge": None}),
+        ("pdb", {"z": None}),
+        ("pdb", {"name": "C\nA"}),
+        ("pdb", {"name": "LONGNAME"}),
+        ("pdb", {"resName": "LONG"}),
+        ("pdb", {"serial": 100000}),
+        ("pdb", {"x": 12345.678}),
+        ("vcf", {"note\nx": "a"}),
+    ],
+)
+def test_value_that_the_format_cannot_hold_raises(tmp_path, ext, change):
+    _need(ext)
+    with pytest.raises((WriteError, ValueError)):
+        _write_row(tmp_path / f"out.{ext}", {**SHAPED[ext], **change})
+
+
+def test_ilp_leaves_out_missing_values(tmp_path):
+    path = tmp_path / "out.ilp"
+    _write_row(path, {"measurement": "m", "tags": {"a": None, "b": "1"}, "fields": {"x": None, "y": 2, "z": "None"}})
+    assert path.read_text(encoding="utf-8") == 'm,b=1 y=2i,z="None"\n'
+
+
+@pytest.mark.parametrize("text", ["a\nb", "a\\nb", "C:\\new", "a, b; c", "a:b"])
+def test_vcard_text_reads_back(tmp_path, text):
+    _need("vcf")
+    path = tmp_path / "out.vcf"
+    _write_row(path, {"fn": "x", "note": text, "title": None, "nickname": [text, "z"], "org": "A;B"})
+    assert "ORG:A;B\n" in path.read_text(encoding="utf-8")
+    row = _read(path)[0]
+    assert (row["note"], row["nickname"], "title" in row) == (text, [text, "z"], False)
+
+
+@pytest.mark.parametrize("ext", ["kml", "gml"])
+def test_columns_of_a_flat_row_with_a_geometry_are_properties(tmp_path, ext):
+    """Readers such as FlatGeobuf give the attributes next to the geometry."""
+    _need(ext)
+    path = tmp_path / f"out.{ext}"
+    _write_row(path, {"id": "6", "type": "city", "empty": None, "geometry": POINT})
+    row = _read(path)[0]
+    assert row["geometry"] == POINT
+    assert {key: value or "" for key, value in row["properties"].items()} == {"id": "6", "type": "city", "empty": ""}
+
+
+def test_cdx_empty_values_keep_their_column(tmp_path):
+    row = dict.fromkeys(
+        "url timestamp original_url mime_type status_code checksum redirect filename offset".split(), ""
+    )
+    row |= {"url": "http://a", "original_url": "http://a b", "offset": "5"}
+    path = tmp_path / "out.cdx"
+    _write_row(path, row)
+    assert _read(path) == [row]
+    # The scanned keys are sorted by name, which is not the order of the columns
+    convert(str(path), str(tmp_path / "copy.cdx"))
+    assert (tmp_path / "copy.cdx").read_bytes() == path.read_bytes()
+
+
+def test_libsvm_features_survive_conversion(tmp_path):
+    rows = [{"label": 1, "features": {"2": 0.5, "10": 3, "9": None}}, {"label": -1, "features": {}}]
+    out = tmp_path / "out.libsvm"
+    convert(_write_jsonl(tmp_path / "in.jsonl", rows), str(out))
+    assert out.read_text(encoding="utf-8") == "1 2:0.5 10:3\n-1\n"

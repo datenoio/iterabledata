@@ -15,6 +15,7 @@ from .codec_base import BaseCodec
 from .dataframe_adapters import iterable_to_dask, iterable_to_pandas, iterable_to_polars
 from .exceptions import ReadError, WriteNotSupportedError
 from .helpers.debug import file_io_logger, is_debug_enabled
+from .helpers.output import commit_output, discard_output, open_output, text_encoding
 from .helpers.read_ahead import ReadAheadBuffer
 from .helpers.validation import ValidationHook, apply_validation_hooks
 from .types import ErrorLogWriter, Row
@@ -239,6 +240,8 @@ class BaseFileIterable(BaseIterable):
     # Binary stream that ``open_iterable()`` opened itself (a cloud URL): ``close()`` closes it,
     # which completes an upload. Streams passed in by the caller stay open.
     _owned_stream: typing.IO[Any] | None = None
+    # Output that ``reset()`` has written the start of the file to.
+    _started_output: typing.IO[Any] | None = None
     # Set while an atomic write closes its output: ``close()`` then raises codec failures too.
     _strict_codec_close = False
 
@@ -381,13 +384,14 @@ class BaseFileIterable(BaseIterable):
         codec = self.codec
         if codec is None:
             raise ValueError("Cannot open a codec text stream: no codec is set")
+        encoding = text_encoding(self.encoding)
         if self.text_newline is None:
-            return codec.textIO(encoding=self.encoding)
+            return codec.textIO(encoding=encoding)
         try:
-            return codec.textIO(encoding=self.encoding, newline=self.text_newline)
+            return codec.textIO(encoding=encoding, newline=self.text_newline)
         except TypeError:
             # Third-party codecs written against the older ``textIO(encoding)`` signature.
-            return codec.textIO(encoding=self.encoding)
+            return codec.textIO(encoding=encoding)
 
     def _init_error_handling(self, options: dict[str, Any]) -> None:
         """Initialize error handling configuration.
@@ -590,9 +594,9 @@ class BaseFileIterable(BaseIterable):
 
             try:
                 self.fobj = (
-                    open(filename, self.mode + "b")
+                    open_output(filename, self.mode + "b")
                     if self.binary
-                    else open(filename, self.mode, encoding=self.encoding)
+                    else open_output(filename, self.mode, encoding=self.encoding)
                 )
                 if getattr(self, "_debug", False):
                     file_io_logger.debug(f"File opened successfully: {filename}")
@@ -603,6 +607,54 @@ class BaseFileIterable(BaseIterable):
                 raise
         else:
             raise NotImplementedError
+
+    def _output_path(self) -> str | None:
+        """Path of the local file written to, directly or through a codec; None for a stream."""
+        if self.stype == ITERABLE_TYPE_CODEC:
+            given = self._owned_stream or getattr(self.codec, "_original_fileobj", None)
+            return getattr(self.codec, "filename", None) if given is None else None
+        return self.filename if self.stype == ITERABLE_TYPE_FILE else None
+
+    def _set_output_path(self, path: str | None) -> None:
+        """Change the path that the next ``_reopen_output()`` opens."""
+        if self.stype == ITERABLE_TYPE_CODEC and self.codec is not None:
+            self.codec.filename = path
+        else:
+            self.filename = path
+
+    def _discard_output(self) -> None:
+        """Close an output without writing it; the file keeps the content it had before.
+
+        That is not possible for what has already been written to the file.
+        """
+        for stream in (self.fobj, getattr(self.codec, "_base_file", None)):
+            discard_output(stream)
+        try:
+            self.close()
+        except Exception as e:
+            file_io_logger.debug(f"Error closing a discarded output: {e}")
+
+    def _reopen_output(self) -> None:
+        """Open the output at its current path again."""
+        if self.stype == ITERABLE_TYPE_CODEC and self.codec is not None:
+            self._closed = False
+            self.codec.open()
+            self.fobj = self._codec_text_io() if self.datamode == "text" else self.codec.fileobj()
+        else:
+            self.open()
+
+    def _output_started(self, output: typing.IO[Any] | None) -> bool:
+        """True if the start of ``output`` is written already and cannot be written again.
+
+        A compressed or cloud output cannot go back, so ``reset()`` must add its header only once.
+        """
+        started = self._started_output is output
+        self._started_output = output
+        return started and (self.stype == ITERABLE_TYPE_CODEC or self._owned_stream is not None)
+
+    def _commit_output(self) -> None:
+        """Empty the output file, for writers that open its path themselves."""
+        commit_output(self.fobj)
 
     def _reset_file_source(self) -> None:
         """Seek a file-based source back to the beginning."""

@@ -27,11 +27,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   accepted without appending.
 - NumPy output: a missing value is `NaN` instead of `0.0`, and a text value raises `WriteError`.
 - EML and MHTML output: a second record raises `WriteError`; only one was kept before.
+- Writers of text formats raise `WriteError` for a record that the format cannot hold, where they wrote
+  an empty, made-up or broken record before. A `convert()` that used to finish with such a file now
+  fails; `on_write_error="skip"` leaves these rows out. See "Fixed" for the formats.
+- Opening a file with `mode="w"` no longer empties it at once. That happens with the first data that
+  reaches the file, or when it is closed without any.
 - HOCON output keeps keys that start with an underscore, except `_key`.
 - TOML and iCalendar outputs are written when the file is closed and hold the records in memory.
 
 ### Fixed
 
+- **`pipeline(atomic=True)` keeps the old file when it fails.** `open_iterable(..., mode="w")` emptied the
+  file before the pipeline started, so a failure left an empty file instead of the original.
+  - Compressed destinations (`.csv.gz` and the other codecs) are atomic too. `atomic=True` had no effect
+    on them, and a failed pipeline left part of the new output.
+  - It works with `reset_iterables=False` for CSV and the other formats that failed with
+    `I/O operation on closed file`, for JSON-LD, and for JSON, KML, GML and Avro in a `with` block.
+  - Closing NumPy and Paimon row outputs twice, as `with` does after a pipeline, no longer writes the
+    file again.
+- **`pipeline()` to compressed CSV, JSON and CZML** wrote the header row or the opening bracket twice:
+  CSV files had an extra row, and JSON and CZML files could not be read.
+- **CEF: extension fields are read correctly.** `src=10.0.0.1 dst=2.1.2.2` was read as one field `src` with
+  the value `10.0.0.1 dst=2.1.2.2`, and `dst` was lost. This changes the values read from existing files.
+  - A value ends where the next `key=` begins, so it can contain spaces.
+  - Pipes in the extension no longer cut it off, and backslashes are decoded as the specification says;
+    before, all of them were removed, so `\n` was read as `n`.
+  - Values are not URL-decoded any more: `%20` in a `request` URL stays as it is.
+  - Header fields are escaped on write; a `|` in them moved the fields after it.
+- **Writing to `.zip` works** (`open_iterable("data.csv.zip", mode="w")`, `convert()`). It raised `IndexError`
+  and emptied an existing file. The archive holds one file, `data.csv`. Writing to `.7z` raises
+  `WriteNotSupportedError` and leaves the file as it is, and an archive without files raises `ReadError`.
+- **No silent data loss in text formats.** `convert()` reported success for these:
+  - Flat rows written to InfluxDB Line Protocol, N-Triples, N-Quads, KML, GML, LIBSVM and MBOX gave empty
+    records, and to XYZ and PDB atoms at 0, 0, 0. They raise `WriteError`.
+  - A line break in a value broke the record in LTSV, CDX, XYZ, PDB, vCard and CEF. vCard and CEF extension
+    values escape it; the others, and CEF header fields, raise `WriteError`, as they do for other
+    characters that have no escape.
+  - `None` was written as the text `None` in Line Protocol, vCard, CEF, KML and MBOX. It is now left
+    out, or an empty property in KML.
+  - vCard values were cut at the first comma when read back; commas and semicolons are escaped.
+  - KML and GML lost geometries other than Point, LineString and Polygon, which now raise `WriteError`,
+    and the columns of a flat row next to its `geometry`, which are now properties.
+  - LIBSVM lost all features in `convert()`, and wrote indexes as text (10 before 9).
+  - CDX lost empty values when read, which moved the values after them, and `convert()` wrote the standard
+    fields in alphabetical order.
+  - PDB cut values that are longer than their column, or moved the columns after them.
 - **Fields that are missing from the first record are kept.** Parquet, GeoParquet, Arrow, ORC,
   Delta, Iceberg, DuckLake, Lance, Vortex, Paimon, Paimon Mosaic, PostgreSQL COPY and Avro
   took their columns from the first record and dropped every other field, as did SQLite and
@@ -59,12 +99,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **ZIP archives with several files no longer lose data silently.** The codec read the first file and
   ignored the others. It still reads the first one, but a `UserWarning` now names the rest, and
   `codecargs={"member": "stops.txt"}` picks a file. Directories and macOS metadata are skipped; an
-  archive that started with a directory was read as empty. Writing to `.zip` raises
-  `WriteNotSupportedError` instead of `IndexError` and leaves no empty archive behind, and
-  `mode="rb"` works.
+  archive that started with a directory was read as empty. `mode="rb"` works.
 - **7z archives can be read.** The codec called a function that py7zr does not have, so every `.7z` file
-  raised an error. It now needs `py7zr>=1.0.0`, works like the ZIP codec, `member` included, and also
-  reads streams and cloud URLs. Writing raises `WriteNotSupportedError`.
+  raised an error. It now needs `py7zr>=1.0.0`, reads like the ZIP codec, `member` included, and also
+  reads streams and cloud URLs.
 - **`codecargs` apply to streams** opened with a `codec`; they were ignored.
 - **`.osm.pbf` is not opened as a Mapbox Vector Tile.** OpenStreetMap extracts have no reader, so
   they raise `FormatNotSupportedError`. `.pbf` alone is still a vector tile.

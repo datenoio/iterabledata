@@ -283,14 +283,21 @@ def format_line_protocol(record: dict) -> str:
     - fields: dict (required)
     - time: int or str (optional)
 
-    Raises ValueError for names and tag values that Line Protocol cannot represent: with a line
-    break, a name that ends with a backslash, and a name with a comma or a space right after a tag
-    value that ends with a backslash.
+    Line Protocol has no null, so tags and fields without a value (None) are left out.
+
+    Raises ValueError for a record without a measurement or without any field value, and for names
+    and tag values that Line Protocol cannot represent: with a line break, a name that ends with a
+    backslash, and a name with a comma or a space right after a tag value that ends with a backslash.
     """
-    measurement = record.get("measurement", "")
-    tags = record.get("tags", {})
-    fields = record.get("fields", {})
+    measurement = record.get("measurement")
+    tags = {key: value for key, value in (record.get("tags") or {}).items() if value is not None}
+    fields = {key: value for key, value in (record.get("fields") or {}).items() if value is not None}
     time = record.get("time")
+    if not measurement or not fields:
+        raise ValueError(
+            "InfluxDB Line Protocol needs a 'measurement' and at least one value in the 'fields' dict, "
+            f"got a record with the keys {list(record)}"
+        )
 
     # Build measurement part with tags
     # Format: measurement[,tag1=val1,tag2=val2]
@@ -316,7 +323,7 @@ def format_line_protocol(record: dict) -> str:
     line = " ".join(line_parts)
     if "\\" in line or "\n" in line or "\r" in line:
         # Only these characters make a record unrepresentable, and most lines have none of them
-        _check_representable(measurement, tags or {}, fields)
+        _check_representable(measurement, tags, fields)
     return line
 
 

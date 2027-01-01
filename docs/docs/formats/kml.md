@@ -26,6 +26,8 @@ Writing support:
 - Converts GeoJSON-like features to KML
 - Supports Point, LineString, and Polygon geometries
 - Writes properties as ExtendedData
+- Takes the other columns of a flat row with a `geometry` as its properties
+- Raises `WriteError` for other geometry types, and for a record with neither `geometry` nor `properties`
 - Creates proper KML document structure with namespaces
 
 ### Key Features

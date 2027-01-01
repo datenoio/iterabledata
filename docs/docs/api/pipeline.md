@@ -103,7 +103,9 @@ Optional callback function that receives progress updates during pipeline execut
 
 If `True` and destination is a file, writes to a temporary file and atomically renames it to the destination upon successful completion. This ensures output files are never left in a partially written state, which is important for production environments. If the pipeline fails or is interrupted, the original destination file (if it existed) remains unchanged and the temporary file is cleaned up.
 
-**Note**: Atomic writes only work when destination is a file-based iterable and only on the same filesystem. If destination is a stream or in-memory object, atomic writes are skipped. Default: `False`.
+**Note**: Atomic writes only work when destination is a file-based iterable, compressed or not. If destination is a stream or in-memory object, atomic writes are skipped. Default: `False`.
+
+`open_iterable('output.csv', mode='w')` does not empty an existing file yet: that happens when the first rows are written to it, or when it is closed without any. So open the destination and pass it to `pipeline()` before you write anything to it. Rows that were written earlier are not part of the result.
 
 **Formats stored as a directory** (Delta, Lance, Zarr, Paimon) follow the rules of [`convert()`](convert.md#atomic-bool-optional): a destination that already has content raises `FileExistsError` before any record is processed, and a Delta or Lance table is replaced only when the destination was opened with `write_mode`:
 

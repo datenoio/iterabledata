@@ -38,13 +38,13 @@ x86-64, so reads use zlib unless `backend="isal"` is set. Output is always a sta
 | Gzip | `.gz` | (stdlib) | Default profile level 6 |
 | Bzip2 | `.bz2` | (stdlib) | |
 | LZMA | `.xz`, `.lzma` | (stdlib) | |
-| ZIP | `.zip` | (stdlib) | Read-only. Reads [one file of the archive](#archives-with-several-files) |
+| ZIP | `.zip` | (stdlib) | Reads [one file of the archive](#archives-with-several-files). Writes an archive with one file, named without `.zip` |
 | LZ4 | `.lz4` | `[compression]` | |
 | Brotli | `.br` | `[compression]` | |
 | Zstandard | `.zst`, `.zstd` | `[compression]` | DuckDB engine supports zstd |
 | Snappy | `.snappy`, `.sz` | `[compression]` | Fixed compression level. Framed streams are bounded; legacy raw blobs buffer the whole input |
 | LZO | `.lzo`, `.lzop` | `[compression]` | Writes `ILZO1` block framing (not the `lzop` container). Legacy raw LZO remains readable with full buffering |
-| 7-Zip | `.7z` | `[compression]` (`py7zr` 1.0 or later) | Read-only. Reads [one file of the archive](#archives-with-several-files), unpacked to a temporary file first |
+| 7-Zip | `.7z` | `[compression]` (`py7zr` 1.0 or later) | Reads [one file of the archive](#archives-with-several-files), unpacked to a temporary file first. Read only: writing raises `WriteNotSupportedError` |
 
 The DuckDB engine only supports **gzip** and **zstd** codecs. Use `engine="internal"` (the default) for other codecs and for [cloud storage](/api/cloud-storage).
 

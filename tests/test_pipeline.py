@@ -481,10 +481,9 @@ class TestPipeline:
         """Test that atomic write preserves original file on pipeline failure"""
         output_file = tmp_path / "test_pipeline_atomic_fail.jsonl"
         temp_file = tmp_path / "test_pipeline_atomic_fail.jsonl.tmp"
+        output_file.write_text('{"original": "content"}\n', encoding="utf-8")
         source = CSVIterable("fixtures/2cols6rows.csv")
         destination = JSONLinesIterable(str(output_file), mode="w")
-        # Destination open truncates; restore original content before the atomic run.
-        output_file.write_text('{"original": "content"}\n', encoding="utf-8")
 
         def process_func(record, state):
             # Raise error after first record to simulate failure

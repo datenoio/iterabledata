@@ -8,6 +8,7 @@ import lxml.etree as etree
 
 from ..base import BaseCodec, BaseFileIterable
 from ..exceptions import FormatParseError
+from ..helpers.geo import feature_parts
 from ..helpers.xmlsec import safe_parse
 from ..types import Row
 
@@ -394,17 +395,14 @@ class GMLIterable(BaseFileIterable):
                 return  # Don't write invalid row
             record = validated
 
-        # Convert GeoJSON-like feature to GML
-        if "type" not in record or record["type"] != "Feature":
-            if "geometry" in record:
-                record = {"type": "Feature", "properties": record.get("properties", {}), "geometry": record["geometry"]}
+        properties, geometry = feature_parts(record, _GEOMETRY_WRITERS, "GML", self.filename)
 
         # Create featureMember element
         feature_member = etree.Element("{http://www.opengis.net/gml/3.2}featureMember")
         feature = etree.SubElement(feature_member, "{http://www.opengis.net/gml/3.2}Feature")
 
         # Add properties
-        for key, value in record.get("properties", {}).items():
+        for key, value in properties.items():
             prop_elem = etree.SubElement(feature, key)
             if isinstance(value, dict):
                 # Nested structure - simplified
@@ -413,7 +411,7 @@ class GMLIterable(BaseFileIterable):
                 prop_elem.text = str(value) if value is not None else ""
 
         # Add geometry
-        _add_geometry(feature, record.get("geometry", {}))
+        _add_geometry(feature, geometry)
 
         # Write to file
         if not hasattr(self, "root_written"):
@@ -434,7 +432,7 @@ class GMLIterable(BaseFileIterable):
 
     def close(self):
         """Close file and write GML footer if writing"""
-        if self.mode in ["w", "wr"] and hasattr(self, "root_written"):
+        if self.mode in ["w", "wr"] and hasattr(self, "root_written") and self.fobj is not None:
             footer = "</gml:FeatureCollection>\n"
             self.fobj.write(footer.encode("utf-8") if self.binary else footer)
         super().close()

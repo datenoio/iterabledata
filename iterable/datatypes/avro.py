@@ -130,6 +130,7 @@ class AVROIterable(BaseFileIterable):
         """Close iterable"""
         if self.writer is not None:
             self.writer.close()
+            self.writer = None
         super().close()
 
     def read(self, skip_empty: bool = True) -> dict:

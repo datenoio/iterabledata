@@ -583,7 +583,8 @@ class PaimonRowIterable(BaseFileIterable):
             self._flush_block()
 
     def close(self) -> None:
-        if self.mode == "w":
+        # Closing again must not replace the file with an empty one
+        if self.mode == "w" and not getattr(self, "_closed", False):
             self._flush_block()
             # Build index + footer
             compressed_sizes = [m[0] for m in self._blocks_meta]

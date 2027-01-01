@@ -26,6 +26,9 @@ Writing support:
 - Creates MBOX files
 - Writes email messages to mailbox
 - Requires file path (not stream)
+- Uses the message headers (`from`, `to`, `cc`, `bcc`, `subject`, `date`, `message-id`, `in-reply-to`,
+  `references`, `reply-to`, `sender`) and `body` or `body_text`; other fields are not written
+- Raises `WriteError` for a record with none of them
 
 ### Key Features
 

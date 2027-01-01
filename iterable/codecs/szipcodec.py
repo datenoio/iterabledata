@@ -88,7 +88,7 @@ class SZipCodec(BaseCodec):
 
     def open(self) -> None:
         if "r" not in self.mode:
-            raise WriteNotSupportedError("7z", "the 7z codec is read-only")
+            raise WriteNotSupportedError("7z", "7z archives can only be read")
         if not HAS_PY7ZR:
             raise ImportError(
                 "7z support requires py7zr 1.0 or later. Install with: pip install 'iterabledata[compression]'"

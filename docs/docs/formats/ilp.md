@@ -25,6 +25,8 @@ Writing support:
 - Writes ILP-formatted lines
 - Formats measurement, tags, fields, and timestamp
 - Handles escaping of special characters
+- Leaves out tags and fields without a value (`None`): the format has no null
+- Raises an error for a record without a `measurement` or without any value in `fields`, such as a flat row
 
 ### Key Features
 

@@ -22,7 +22,10 @@ The CEF implementation:
 
 Writing support:
 - Reconstructs CEF lines from standard fields plus extension key/values
-- Escapes `|`, `=`, and newlines in extension values
+- Escapes `\` and `|` in header fields, and `\`, `=`, tabs and line breaks in extension values
+- Leaves out extension fields without a value (`None`)
+- Raises `WriteError` for a line break in a header field, and for an extension key with characters
+  other than letters, digits and `_ . - [ ]`
 
 ### Key Features
 
@@ -62,6 +65,9 @@ with open_iterable('output.cef', mode='w') as dest:
 CEF format: `CEF:Version|Device Vendor|Device Product|Device Version|Signature ID|Name|Severity|Extension`
 
 Extension fields are key-value pairs separated by spaces, with keys and values separated by `=`.
+Values can contain spaces: a value ends where the next `key=` begins. In the header `\|` is a pipe and
+`\\` a backslash. In the extension `\=`, `\\`, `\n` and `\r` are decoded; other text, such as `%20` in
+a URL, is returned as it is.
 
 ## Limitations
 

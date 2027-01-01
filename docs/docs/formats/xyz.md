@@ -50,6 +50,8 @@ with open_iterable("molecule.xyz") as source:
 
 ## Limitations
 
+- **Writing**: a record without `x`, `y` or `z`, and an empty value or one with a space or a line break,
+  raise `WriteError`, because columns are separated by spaces.
 - **Tolerant parsing**: rows whose x/y/z coordinates don't parse as floats are skipped; non-numeric extra columns are kept as strings.
 - Stdlib-only; comment/atom-count header conventions vary across producers and are passed through rather than validated.
 

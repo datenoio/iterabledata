@@ -23,7 +23,9 @@ The VCF implementation:
 ### Writing
 
 Writing is supported: `write()` and `write_bulk()` serialize record dictionaries
-back to vCard entries (requires the `vobject` package).
+back to vCard entries (requires the `vobject` package). Backslashes, line breaks, commas and
+semicolons are escaped. `n`, `adr`, `org`, `geo` and `categories` are lists, so commas and semicolons
+in them are written as separators (`"Doe;John;;;"`). Fields without a value (`None`) are left out.
 
 ### Key Features
 
