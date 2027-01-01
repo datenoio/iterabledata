@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The `db-ingest` extra includes `clickhouse-connect` and `pyodbc`, so it has the drivers for all databases
+  that `ingest.to_db()` supports. SQL Server also needs a system ODBC driver and, on macOS and Linux,
+  the unixODBC library.
+
 ### Fixed
 
 - **ZIP XML: files without records no longer end the reading.** When a file in the archive, other than the
@@ -25,8 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
-- Database ingestion needs the `db-ingest` extra, not `db`, and `clickhouse-connect` or `pyodbc` for
-  ClickHouse or SQL Server.
+- Database ingestion needs the `db-ingest` extra, not `db`.
 
 ## [1.3.0] - 2027-01-01
 

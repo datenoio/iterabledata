@@ -66,7 +66,7 @@ pip install iterabledata[mcp]          # iterable-mcp stdio server
 | `lakehouse`, `ducklake`, `paimon`, `paimon-row`, `paimon-mosaic`, `paimon-table` | Lakehouse tables and Paimon files |
 | `otlp`, `protobuf` | OpenTelemetry and generic protobuf |
 | `db`, `db-sql`, `db-nosql` | Database engines (reading) |
-| `db-ingest` | Database ingestion (writing): PostgreSQL, MongoDB, MySQL, Elasticsearch, DuckDB |
+| `db-ingest` | Database ingestion (writing): PostgreSQL, MongoDB, MySQL, Elasticsearch, DuckDB, ClickHouse, SQL Server |
 | `dataframes`, `pydantic` | pandas/Polars/Dask bridges and typed models |
 | `cloud` | S3, GCS, Azure |
 | `warc`, `dbf`, `graph`, `access`, `ics`, `ldif`, `hocon`, `feed`, `pcap`, `html` | Archives, graphs, Access, vCard/iCal, logs |

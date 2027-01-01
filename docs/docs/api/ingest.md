@@ -344,12 +344,13 @@ pip install pyodbc
 # DuckDB (if not already installed)
 pip install duckdb
 
-# PostgreSQL, MongoDB, MySQL, Elasticsearch and DuckDB
+# All of the above
 pip install 'iterabledata[db-ingest]'
-
-# The same with ClickHouse and Microsoft SQL Server
-pip install 'iterabledata[db-ingest]' clickhouse-connect pyodbc
 ```
 
-SQLite needs no extra packages. The `db` extra is for [reading from databases](/api/database-engines): it has
-other PostgreSQL and MySQL drivers (`psycopg2`, `pymysql`), which `to_db()` does not use.
+SQLite needs no extra packages. SQL Server also needs system software that pip does not install: an ODBC driver
+and, on macOS and Linux, the unixODBC library. Without the library `pyodbc` cannot be imported, and `to_db()` says
+that `pyodbc` is required although it is installed.
+
+The `db` extra is for [reading from databases](/api/database-engines): it has other PostgreSQL and MySQL
+drivers (`psycopg2`, `pymysql`), which `to_db()` does not use.
