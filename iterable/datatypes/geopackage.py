@@ -13,6 +13,7 @@ except ImportError:
 from typing import Any
 
 from ..base import BaseCodec, BaseFileIterable
+from ..exceptions import ReadError
 from ..types import Row
 
 
@@ -45,6 +46,12 @@ class GeoPackageIterable(BaseFileIterable):
         self.pos = 0
         self.collection = None
 
+        if self.filename is None:
+            raise ReadError(
+                "GeoPackage requires a file path; stream and codec are not supported.",
+                filename=None,
+                error_code="RESOURCE_REQUIREMENT_NOT_MET",
+            )
         if self.mode == "r":
             try:
                 # Open GeoPackage

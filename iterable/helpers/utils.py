@@ -65,7 +65,13 @@ def rowincount(
     try:
         original_pos = fileobj.tell()
     except (AttributeError, OSError, ValueError):
-        pass
+        # A text wrapper that is being iterated does not tell its position. Its binary stream
+        # does, and what the wrapper has read ahead stays valid: count there, from the start.
+        buffer = getattr(fileobj, "buffer", None)
+        if buffer is not None and buffer.seekable():
+            fileobj = buffer
+            original_pos = fileobj.tell()
+            fileobj.seek(0)
 
     try:
         return _count_newlines(iter(lambda: fileobj.read(1024 * 1024), None), include_unterminated)

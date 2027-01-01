@@ -15,6 +15,7 @@ from typing import Any
 
 from ..base import BaseCodec, BaseFileIterable
 from ..convert.batch import BatchSelection, chunk_rows, resolve_row_window, select_rows, to_sql_filter
+from ..exceptions import ReadError
 from ..types import Row
 
 DEFAULT_BATCH_SIZE = 1024
@@ -98,6 +99,12 @@ class LanceIterable(BaseFileIterable):
         self.pos = 0
         self.dataset = None
         self.iterator = None
+        if self.filename is None:
+            raise ReadError(
+                "Lance requires a dataset path; stream and codec are not supported.",
+                filename=None,
+                error_code="RESOURCE_REQUIREMENT_NOT_MET",
+            )
         if self.mode == "r":
             if self.filename:
                 # Lance datasets are directories, not files

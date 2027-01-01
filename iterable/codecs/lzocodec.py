@@ -20,6 +20,7 @@ import struct
 import typing
 
 from ..base import BaseCodec
+from ._stream import get_underlying_fileobj, keep_original_fileobj
 from .profiles import profile_options, resolve_profile
 
 try:
@@ -36,8 +37,9 @@ _BLOCK_SIZE = 256 * 1024
 class _LZOBlockReader(io.RawIOBase):
     """Lazy reader decompressing an ILZO1 block-framed file one block at a time."""
 
-    def __init__(self, fileobj: typing.IO[bytes]):
+    def __init__(self, fileobj: typing.IO[bytes], closefd: bool = True):
         self._fileobj = fileobj
+        self._closefd = closefd
         self._buffer = bytearray()
         self._eof = False
 
@@ -68,7 +70,8 @@ class _LZOBlockReader(io.RawIOBase):
     def close(self) -> None:
         if not self.closed:
             try:
-                self._fileobj.close()
+                if self._closefd:
+                    self._fileobj.close()
             finally:
                 super().close()
 
@@ -76,8 +79,9 @@ class _LZOBlockReader(io.RawIOBase):
 class _LZOBlockWriter(io.RawIOBase):
     """Lazy writer compressing plaintext into ILZO1 length-prefixed blocks."""
 
-    def __init__(self, fileobj: typing.IO[bytes], compression_level: int):
+    def __init__(self, fileobj: typing.IO[bytes], compression_level: int, closefd: bool = True):
         self._fileobj = fileobj
+        self._closefd = closefd
         self._compression_level = compression_level
         self._plain = bytearray()
         self._fileobj.write(_FRAME_MAGIC)
@@ -113,14 +117,21 @@ class _LZOBlockWriter(io.RawIOBase):
         if not self.closed:
             try:
                 self.flush()
-                self._fileobj.close()
+                if self._closefd:
+                    self._fileobj.close()
             finally:
                 super().close()
 
 
 class LZOCodec(BaseCodec):
     def __init__(
-        self, filename: str, compression_level: int = 1, mode: str = "r", open_it: bool = False, options: dict = None
+        self,
+        filename: str | None = None,
+        compression_level: int = 1,
+        mode: str = "r",
+        open_it: bool = False,
+        options: dict = None,
+        fileobj: typing.Any = None,
     ):
         """
         LZO compression codec.
@@ -136,7 +147,8 @@ class LZOCodec(BaseCodec):
         )
         self.effective_settings = profile_options("lzo", self.profile, self.compression_level)
         self.effective_settings["container"] = "ILZO1 (not lzop)"
-        super().__init__(filename, mode=mode, open_it=open_it, options=options)
+        keep_original_fileobj(self, fileobj)
+        super().__init__(filename, fileobj=fileobj, mode=mode, open_it=open_it, options=options)
 
     def open(self) -> typing.IO:
         if lzo is None:
@@ -144,23 +156,26 @@ class LZOCodec(BaseCodec):
                 "python-lzo library is required for LZO compression. Install it with: pip install python-lzo"
             )
 
+        provided = get_underlying_fileobj(self, object)
+        closefd = provided is None
         if "r" in self.mode:
-            base = open(self.filename, "rb")
+            base = open(self.filename, "rb") if provided is None else provided
             header = base.read(len(_FRAME_MAGIC))
             if header == _FRAME_MAGIC:
                 # Block-framed file: decompress lazily block by block.
-                self._fileobj = io.BufferedReader(_LZOBlockReader(base))
+                self._fileobj = io.BufferedReader(_LZOBlockReader(base, closefd=closefd))
                 self.effective_settings["container"] = "ILZO1"
             else:
                 # Legacy one-shot blob: cannot be streamed, decompress fully.
                 compressed_data = header + base.read()
-                base.close()
+                if closefd:
+                    base.close()
                 decompressed = lzo.decompress(compressed_data) if compressed_data else b""
                 self._fileobj = io.BytesIO(decompressed)
                 self.effective_settings["container"] = "legacy-raw-buffered"
         else:
-            base = open(self.filename, "wb")
-            self._fileobj = io.BufferedWriter(_LZOBlockWriter(base, self.compression_level))
+            base = open(self.filename, "wb") if provided is None else provided
+            self._fileobj = io.BufferedWriter(_LZOBlockWriter(base, self.compression_level, closefd=closefd))
         return self._fileobj
 
     def close(self) -> None:
