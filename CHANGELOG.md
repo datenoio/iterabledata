@@ -53,6 +53,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Writers flush their last rows on close; the error was only added to
   `result.errors` (`convert()`) or logged (`pipeline()`), and the incomplete output replaced the
   destination.
+- **`bulk_convert()` writes to cloud URLs.** With `dest="s3://bucket/dir"` (or `gs://`, `az://`, ...)
+  each file is uploaded to `s3://bucket/dir/<name>`. Before, the files went to the local directory
+  `./s3:/bucket/dir` and the call reported success; nothing was uploaded. If you used it, look for
+  such a directory.
+  - A failed upload is reported as a failed file. `convert()` to a cloud URL raises `WriteError` for
+    it; before, it returned normally with the error in `errors`.
+  - `ValueError` is raised before anything is read or written for a `dest` with another scheme, for
+    a URL as `dest` with `atomic=True`, and for a URL as `source`. The last one returned an empty
+    result with only a warning in the log, or read the files that an earlier call had left in
+    `./s3:/bucket`.
 - **Lance: the dataset path is the path you give.** The `.lance` suffix was dropped, so
   `convert("s.jsonl", "a.lance")` wrote a directory named `a`, `open_iterable("a.lance")` then
   raised `FileNotFoundError`, and datasets written by the Lance library could not be opened.

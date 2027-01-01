@@ -1334,8 +1334,8 @@ Convert multiple files at once using glob patterns, directories, or file lists.
 
 **Parameters:**
 
-- `source` (str): Glob pattern, directory path, or file path
-- `destination` (str): Output directory or filename pattern
+- `source` (str): Glob pattern, directory path, or file path (local only; a URL raises `ValueError`)
+- `destination` (str): Output directory or cloud storage URL (e.g., `'s3://bucket/dir'`)
 - `pattern` (str): Filename pattern with placeholders (`{name}`, `{stem}`, `{ext}`)
 - `to_ext` (str): Replace file extension (e.g., `'parquet'`)
 - `**kwargs`: All parameters from `convert()` function
