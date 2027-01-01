@@ -8,6 +8,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`convert(atomic=True)` and `pipeline(atomic=True)` for formats stored as a directory** (Delta,
+  Lance, Zarr, Paimon).
+  - A temporary directory left by an interrupted or failed run is removed before writing and after a
+    failure. Its rows could end up in the destination while the call returned normally.
+  - A destination directory that already has content raises `FileExistsError` before anything is
+    written, instead of an `OSError` at the end. A Delta or Lance table is replaced with
+    `write_mode="overwrite"` in `toiterableargs` (`convert()`) or in the `iterableargs` of the
+    destination (`pipeline()`); the old table is deleted only after the new one is in place, and
+    returns if the exchange fails.
+  - `pipeline()` wrote Lance, and Paimon with `reset_iterables=False`, straight to the destination.
+- **`atomic=True` raises `WriteError` when the output cannot be closed**, for files too, and leaves
+  the destination as it was. Writers flush their last rows on close; the error was only added to
+  `result.errors` (`convert()`) or logged (`pipeline()`), and the incomplete output replaced the
+  destination.
+
 ## [1.2.0] - 2026-11-08
 
 ### Added

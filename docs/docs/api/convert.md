@@ -156,6 +156,14 @@ If `True`, writes to a temporary file and atomically renames it to the destinati
 
 **Note**: Atomic writes only work on the same filesystem. If source and destination are on different filesystems, use `atomic=False` or handle the error appropriately. Default: `False`.
 
+**Formats stored as a directory** (Delta, Lance, Zarr, Paimon): the dataset is written to a temporary directory next to the destination, `<name>.tmp`, and a directory left there by an interrupted conversion is removed first. A destination that already has content is never added to, and `FileExistsError` is raised before anything is written. To replace a Delta or Lance table, pass `write_mode`:
+
+```python
+convert('input.jsonl', 'output.lance', atomic=True, toiterableargs={'write_mode': 'overwrite'})
+```
+
+The old table stays in place until the new one is complete; then the two are exchanged with two renames, so a reader can briefly find no table. Its earlier versions are not kept. To append, or to write into an existing Zarr store or Paimon warehouse, use `atomic=False`.
+
 ## Return Value
 
 Returns a `ConversionResult` object containing conversion metrics:

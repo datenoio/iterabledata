@@ -105,6 +105,15 @@ If `True` and destination is a file, writes to a temporary file and atomically r
 
 **Note**: Atomic writes only work when destination is a file-based iterable and only on the same filesystem. If destination is a stream or in-memory object, atomic writes are skipped. Default: `False`.
 
+**Formats stored as a directory** (Delta, Lance, Zarr, Paimon) follow the rules of [`convert()`](convert.md#atomic-bool-optional): a destination that already has content raises `FileExistsError` before any record is processed, and a Delta or Lance table is replaced only when the destination was opened with `write_mode`:
+
+```python
+destination = open_iterable('output.lance', mode='w', iterableargs={'write_mode': 'overwrite'})
+pipeline(source, destination, process_func=process, atomic=True)
+```
+
+If the destination cannot be closed, `WriteError` is raised and the original stays in place.
+
 The callback is invoked periodically during execution (every 1000 rows by default).
 
 ## Return Value

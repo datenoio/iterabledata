@@ -2,6 +2,8 @@ import glob
 import json
 import logging
 import os
+import shutil
+import tempfile
 import time
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -18,6 +20,7 @@ except ImportError:
 
 from ..exceptions import WriteError
 from ..helpers.detect import is_flat, open_iterable
+from ..helpers.format_registry import get_descriptor
 from ..helpers.jsonvalues import encode_default
 from ..helpers.utils import make_flat
 from ..types import BulkConversionResult, CodecArgs, ConversionResult, FileConversionResult, IterableArgs
@@ -28,26 +31,85 @@ DEFAULT_HEADERS_DETECT_LIMIT = 1000
 DEFAULT_PROGRESS_INTERVAL = 1000  # Call progress callback every N rows
 EXTRA_FIELDS_POLICIES = ("raise", "ignore")
 WRITE_ERROR_POLICIES = ("raise", "skip")
+# Formats whose directory is one table, so that overwriting the table replaces the whole directory.
+# A Zarr store or a Paimon warehouse can hold other arrays or tables, which would be lost.
+SINGLE_TABLE_DIRECTORY_FORMATS = ("delta", "lance")
 
 
-def _atomic_write(target_file: str, temp_file: str) -> None:
+def _is_directory(path: str) -> bool:
+    """Whether ``path`` is a directory itself, not a symbolic link to one."""
+    return os.path.isdir(path) and not os.path.islink(path)
+
+
+def _remove_path(path: str) -> None:
+    """Remove a file, a symbolic link or a directory with its content."""
+    if _is_directory(path):
+        shutil.rmtree(path)
+    else:
+        os.remove(path)
+
+
+def _replace_directory(target_dir: str, temp_dir: str) -> None:
+    """
+    Put ``temp_dir`` in the place of the existing directory ``target_dir``.
+
+    A directory with content cannot be replaced in one step: the old one is moved aside, and moved
+    back when the new one cannot take its place. It is deleted only after the new one is in place.
+
+    Raises:
+        OSError: If a rename fails; the old directory is then at ``target_dir`` or, when it could
+            not be moved back, at the path given in the message
+    """
+    name = os.path.basename(target_dir)
+    holder = tempfile.mkdtemp(prefix=f"{name}.old.", dir=os.path.dirname(target_dir) or ".")
+    old_dir = os.path.join(holder, name)
+    try:
+        os.rename(target_dir, old_dir)
+    except BaseException:
+        os.rmdir(holder)
+        raise
+    try:
+        os.rename(temp_dir, target_dir)
+    except BaseException as e:
+        try:
+            os.rename(old_dir, target_dir)
+        except OSError as restore_error:
+            raise OSError(f"{e}; the previous content is in '{old_dir}' ({restore_error})") from e
+        os.rmdir(holder)
+        raise
+    try:
+        shutil.rmtree(holder)
+    except OSError as e:
+        logging.warning(f"Replaced '{target_dir}' but failed to remove its previous content in '{holder}': {e}")
+
+
+def _atomic_write(target_file: str, temp_file: str, replace_directory: bool = False) -> None:
     """
     Atomically rename temporary file to target file using os.replace().
 
     Args:
         target_file: Path to the final destination file
-        temp_file: Path to the temporary file to rename
+        temp_file: Path to the temporary file (or directory, for formats that write one) to rename
+        replace_directory: Replace an existing directory that has content; without it the rename
+            fails and the directory stays as it is
 
     Raises:
         OSError: If rename fails (e.g., cross-filesystem rename, permission error)
     """
     try:
-        os.replace(temp_file, target_file)
+        if (
+            _is_directory(temp_file)
+            and os.path.isdir(target_file)
+            and (replace_directory or not os.listdir(target_file))
+        ):
+            _replace_directory(target_file, temp_file)
+        else:
+            os.replace(temp_file, target_file)
     except OSError as e:
         # Clean up temp file on failure
         try:
             if os.path.exists(temp_file):
-                os.remove(temp_file)
+                _remove_path(temp_file)
         except Exception:
             pass  # Ignore cleanup errors
         raise OSError(
@@ -57,17 +119,87 @@ def _atomic_write(target_file: str, temp_file: str) -> None:
         ) from e
 
 
-def _prepare_atomic_target(tofile: str, atomic: bool) -> tuple[str, str | None]:
-    """Return the actual write target and temp file path (when atomic)."""
+def _output_format(tofile: str, toiterableargs: IterableArgs) -> str:
+    """Format id of the output: the explicit ``format`` or the last extension."""
+    return str(toiterableargs.get("format") or tofile.rsplit(".", 1)[-1]).lower()
+
+
+def _writes_directory(tofile: str, toiterableargs: IterableArgs) -> bool:
+    """Whether the output format is stored as a directory (Delta, Lance, Zarr, Paimon)."""
+    descriptor = get_descriptor(_output_format(tofile, toiterableargs))
+    return descriptor is not None and "directory" in descriptor.source_constraints
+
+
+def _overwrites_directory(tofile: str, toiterableargs: IterableArgs) -> bool:
+    """Whether the caller asked to replace the table that an output directory holds."""
+    return (
+        _output_format(tofile, toiterableargs) in SINGLE_TABLE_DIRECTORY_FORMATS
+        and str(toiterableargs.get("write_mode")).lower() == "overwrite"
+    )
+
+
+def _check_directory_target(tofile: str, toiterableargs: IterableArgs) -> None:
+    """Refuse an existing output directory that an atomic conversion must not replace.
+
+    The temporary output holds only the new rows, so putting it in place would drop the rows that
+    the writer was going to append to.
+    """
+    if not _writes_directory(tofile, toiterableargs) or _overwrites_directory(tofile, toiterableargs):
+        return
+    if not os.path.isdir(tofile) or not os.listdir(tofile):
+        return
+    hint = "use atomic=False to write into it"
+    if _output_format(tofile, toiterableargs) in SINGLE_TABLE_DIRECTORY_FORMATS:
+        hint = (
+            "pass {'write_mode': 'overwrite'} in toiterableargs (convert) or iterableargs (open_iterable) "
+            f"to replace it, or {hint}"
+        )
+    raise FileExistsError(f"Output directory '{tofile}' already exists and atomic=True cannot add to it; {hint}.")
+
+
+def _prepare_atomic_target(
+    tofile: str, atomic: bool, toiterableargs: IterableArgs | None = None
+) -> tuple[str, str | None]:
+    """Return the actual write target and temp file path (when atomic).
+
+    Raises:
+        OSError: If the target is a directory that must not be replaced, or a directory with the
+            temporary name is in the way and cannot be removed
+    """
     if not atomic:
         return tofile, None
+    toiterableargs = toiterableargs or {}
+    _check_directory_target(tofile, toiterableargs)
     temp_file = os.path.join(os.path.dirname(tofile) or ".", os.path.basename(tofile) + ".tmp")
-    if os.path.exists(temp_file):
+    if _is_directory(temp_file):
+        if not _writes_directory(tofile, toiterableargs):
+            # Not a leftover of an earlier conversion: this format never writes a directory.
+            raise FileExistsError(
+                f"'{temp_file}' is a directory, but atomic=True needs this name for the temporary output. "
+                "Rename or remove it."
+            )
+        # A failure must be raised: the writer would add to the rows that are left there.
+        shutil.rmtree(temp_file)
+    elif os.path.exists(temp_file):
         try:
             os.remove(temp_file)
         except Exception as e:
             logging.warning(f"Failed to remove existing temporary file '{temp_file}': {e}")
     return temp_file, temp_file
+
+
+def _close_output(it: Any) -> None:
+    """Close the destination; a failure means that the output is incomplete, so it is raised."""
+    try:
+        it.close()
+    except WriteError:
+        raise
+    except Exception as e:
+        raise WriteError(
+            f"Failed to finish the output: {e}",
+            filename=getattr(it, "filename", None),
+            error_code="OUTPUT_CLOSE_FAILED",
+        ) from e
 
 
 def _close_quietly(it: Any, err_msg: str, errors: list[Exception]) -> None:
@@ -536,12 +668,14 @@ def _run_native_with_row_fallback(
         )
 
 
-def _finalize_atomic_write(tofile: str, temp_file: str | None, metrics: _ConvertMetrics) -> None:
+def _finalize_atomic_write(
+    tofile: str, temp_file: str | None, metrics: _ConvertMetrics, replace_directory: bool = False
+) -> None:
     """Atomically move the temp file into place (no-op when not atomic)."""
     if temp_file is None or not os.path.exists(temp_file):
         return
     try:
-        _atomic_write(tofile, temp_file)
+        _atomic_write(tofile, temp_file, replace_directory)
     except Exception as e:
         metrics.errors.append(e)
         logging.error(f"Failed to atomically rename temporary file: {e}")
@@ -549,11 +683,11 @@ def _finalize_atomic_write(tofile: str, temp_file: str | None, metrics: _Convert
 
 
 def _cleanup_temp_file(temp_file: str | None) -> None:
-    """Remove a leftover atomic temp file, tolerating failures."""
+    """Remove a leftover atomic temp file or directory, tolerating failures."""
     if temp_file is None or not os.path.exists(temp_file):
         return
     try:
-        os.remove(temp_file)
+        _remove_path(temp_file)
     except Exception as cleanup_error:
         logging.warning(f"Failed to clean up temporary file '{temp_file}': {cleanup_error}")
 
@@ -609,7 +743,9 @@ def convert(
                       Ignored if silent=True.
         atomic: If True, write to a temporary file and atomically rename to destination
                 upon successful completion. This ensures output files are never left in
-                a partially written state. Default: False.
+                a partially written state. For formats stored as a directory, an
+                existing destination is replaced only for Delta and Lance with
+                ``toiterableargs={'write_mode': 'overwrite'}``. Default: False.
         use_native_batch: Request a native columnar batch transfer when both endpoints
                           advertise the protocol; otherwise the row/bulk path is used.
         selection: Optional columns, row range, slice, or backend predicate request.
@@ -631,8 +767,10 @@ def convert(
     Raises:
         FileNotFoundError: If source file doesn't exist
         ValueError: If scan_limit, batch_size, extra_fields or on_write_error are invalid
-        WriteError: If a batch cannot be written (unless on_write_error="skip") or a flat-output
-                    row has fields outside the header (unless extra_fields="ignore")
+        WriteError: If a batch cannot be written (unless on_write_error="skip"), a flat-output
+                    row has fields outside the header (unless extra_fields="ignore") or the
+                    output of an atomic conversion cannot be finished
+        FileExistsError: If atomic=True and the destination is a directory that must not be replaced
         OSError: If atomic write fails (e.g., cross-filesystem rename)
         Exception: Various exceptions from file I/O operations
 
@@ -675,7 +813,10 @@ def convert(
     metrics = _ConvertMetrics(start_time=time.time())
     should_show_progress = show_progress and not silent and TQDM_AVAILABLE
 
-    actual_tofile, temp_file = _prepare_atomic_target(tofile, atomic)
+    if atomic:
+        # "a.lance/" names the same directory; the temporary one must be next to it, not in it.
+        tofile = tofile.rstrip("/" + os.sep)
+    actual_tofile, temp_file = _prepare_atomic_target(tofile, atomic, toiterableargs)
 
     it_in = None
     it_out = None
@@ -754,12 +895,19 @@ def convert(
 
         _report_progress(progress, metrics, it_in, use_totals)
         # Windows cannot replace a file that still has an open handle.
-        _close_quietly(it_out, "Error closing output file", metrics.errors)
-        it_out = None
-        _finalize_atomic_write(tofile, temp_file, metrics)
+        output, it_out = it_out, None
+        if atomic:
+            # Writers flush their last rows on close; an incomplete output must not be renamed.
+            _close_output(output)
+        else:
+            _close_quietly(output, "Error closing output file", metrics.errors)
+        _finalize_atomic_write(tofile, temp_file, metrics, _overwrites_directory(tofile, toiterableargs))
 
     except Exception as e:
         metrics.errors.append(e)
+        # Writers flush buffered rows on close, which would create the temporary output again.
+        _close_quietly(it_out, "Error closing output file", metrics.errors)
+        it_out = None
         _cleanup_temp_file(temp_file)
         raise
     finally:
