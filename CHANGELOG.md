@@ -129,6 +129,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `.vcf` is recognized as vCard or genomic VCF by its content, as for local files.
 - **`totals()` no longer consumes the remaining records** of a compressed CSV file when it is called
   during iteration.
+- **CSV, TSV, PSV and SSV are read from text streams that cannot be rewound** (#55, #56), such as
+  `sys.stdin` or a pipe. Opening one raised `UnsupportedOperation`, or `ReadError` when `encoding` was
+  given. Pass `delimiter` for CSV that is not separated by commas: it cannot be detected without
+  rewinding. `reset()` still raises `ReadError` for these streams.
 - **`atomic=True` with a URL destination** raises `ValueError` before anything is read or written.
   - `convert()` wrote to `<url>.tmp`, never renamed it and returned normally. This affected cloud
     URLs (`s3://`, `gs://`, `az://`, ...) and any URL that Delta, Lance or Zarr open themselves.
