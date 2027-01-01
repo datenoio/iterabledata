@@ -43,6 +43,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - A truncated file whose last tag has the name of the root element, and that also has an unescaped `&`,
     raises `FormatParseError`. It was taken for a complete one.
   - Files in UTF-32, ISO-2022 and HZ encodings are read as before.
+- **XML-based files with another mistake keep `&amp;`, `&lt;` and `&gt;` in their texts.** After a control
+  character, a `--` inside a comment, a `]]>` in a text, a wrong end tag or any other mistake that the parser
+  passes over, it left out every later `&amp;`, `&lt;`, `&gt;`, `&quot;` and `&apos;` in a text, also in other
+  records, without an error: `x &amp; y` was read as `x  y`. This applies to XML, ZIP XML, IATI, RDF/XML, GML,
+  KML, KMZ and GPX.
+  - Files in UTF-32, ISO-2022 and HZ encodings are read as before.
+  - An entity that the document type defines, such as `&co;`, is still left out in a text after such a mistake.
 - Reading an `.xml` file without `tagname` says that the parameter is required and how to pass it. The
   message was `'XMLIterable' object has no attribute 'tagname'`, and `on_error="skip"` gave no records.
 - **ZIP XML: files without records no longer end the reading.** When a file in the archive, other than the

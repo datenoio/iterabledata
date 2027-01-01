@@ -13,9 +13,10 @@ download, and closes the open elements itself. The helpers raise
 without notice.
 
 After the first fatal mistake libxml2 goes on, but leaves out every later ``&amp;``, ``&lt;``
-and so on, in the following records too. In recovery mode the helpers therefore change the
-data before the parser gets it:
+and so on in a text, in the following records too. It never leaves out a reference to a character
+by its number. In recovery mode the helpers therefore change the data before the parser gets it:
 
+- They write the references to the five predefined entities as numbers: ``&#38;`` for ``&amp;``.
 - They name an external document type, which is never loaded. Without one, an unknown entity
   such as ``&nbsp;`` is a fatal mistake.
 - They escape an ``&`` that does not start a reference, which is always a fatal mistake, and the
@@ -26,9 +27,8 @@ from __future__ import annotations
 
 import codecs
 import re
-from array import array
-from bisect import bisect_left, bisect_right
-from collections.abc import Iterator
+from collections import deque
+from collections.abc import Callable, Iterator
 from typing import Any
 
 # How much of the end of a document is kept to look for the end tag of the root element. lxml reads
@@ -46,8 +46,16 @@ _PROLOG = re.compile(
     re.DOTALL,
 )
 
-# What is added after an "&" to escape it. The parser would leave out "&amp;" after another mistake.
+# What is added after an "&" to escape it.
 _ESCAPE = "#38;"
+# The references to predefined entities as numbers. Most have the same length, so that a position in the
+# text stays the same.
+_PREDEFINED = {"amp": "&#38;", "lt": "&#60;", "gt": "&#62;", "quot": "&#034;", "apos": "&#039;"}
+_PREDEFINED_REFERENCE = re.compile(f"&({'|'.join(_PREDEFINED)});")
+_NUMBER_REFERENCE = re.compile("&#[0-9]+;")
+# How much of the text before the last read is kept to find the position of a mistake in the source. The
+# incremental parser can read a tag much later than it gets its start.
+_RECENT_SIZE = 1 << 20
 # The longest name that libxml2 accepts. A longer one without a ";" is not read to its end.
 _MAX_NAME = 50000
 # Every "&" except those of the predefined entities and of most character references, and the start of
@@ -217,8 +225,36 @@ def _internal_entities(document: Any) -> set[str]:
         return set()
 
 
+def _number_references(text: str) -> str:
+    """Write the references to predefined entities in a text as numbers."""
+    if "&" not in text:
+        return text
+    if text.count("&") * 32 > len(text):
+        # Faster for many references, slower for a few.
+        for name, number in _PREDEFINED.items():
+            text = text.replace(f"&{name};", number)
+        return text
+    parts = _PREDEFINED_REFERENCE.split(text)
+    parts[1::2] = [_PREDEFINED[name] for name in parts[1::2]]
+    return "".join(parts)
+
+
+def _last_error(errors: Any, start: int = 0) -> Any:
+    """The last fatal mistake in an error log from the index ``start`` on; None if there is none."""
+    last = None
+    for index in range(len(errors) - 1, start - 1, -1):
+        error = errors[index]
+        if error.level_name == "FATAL":
+            if error.type_name != "ERR_DOCUMENT_END":
+                return error
+            # libxml2 before 2.14 also reports "Extra content at the end" where a document breaks off,
+            # which is misleading.
+            last = last or error
+    return last
+
+
 class _ReferenceReader:
-    """File-like source for lxml that escapes every "&" the parser would leave out.
+    """File-like source for lxml that changes every reference and "&" the parser could leave out.
 
     See the module description. Comments, CDATA sections, processing instructions and the document
     type stay as they are. So does the whole document in an encoding in which the byte of an "&"
@@ -244,13 +280,23 @@ class _ReferenceReader:
         # XML declaration and document type, and the entities defined there.
         self._prolog = ""
         self._entities: set[str] | None = None
-        # Position after the returned text, and the positions in it where ``_ESCAPE`` was added.
+        # Position in the source after the returned text, and how many more characters the last line
+        # has in the returned text.
         self._line = 1
         self._column = 1
-        self._added_lines = array("Q")
-        self._added_columns = array("Q")
+        self._added = 0
+        # The last parts of the text: these three values at the start of the part, the part in the
+        # source and as it was returned.
+        self._recent: deque[tuple[int, int, int, str, str]] = deque()
+        self._recent_size = 0
+        # Gives the error log of the parser, and how much of it was looked at.
+        self.error_log: Callable[[], Any] = list
+        self._errors_seen = 0
+        # The last mistake: its line and column for the parser, and its column in the source.
+        self._error: tuple[int, int, int] | None = None
 
     def read(self, size: int = -1) -> Any:
+        self._find_error()
         while True:
             data = self._source.read(size)
             if data and not self._started:
@@ -292,10 +338,10 @@ class _ReferenceReader:
         self._encode = lambda text: text.encode(codec, "surrogatepass")
 
     def _escape(self, text: str, final: bool) -> str:
-        """The next part of the document with each "&" escaped that the parser would leave out."""
+        """The next part of the document with each reference and "&" changed that the parser could leave out."""
         text = self._held + text
         pattern = _content_pattern(text)
-        parts = []
+        parts: list[str] = []
         # Up to where the text is in ``parts``, was searched, and ``self._tag`` is right.
         done = position = known = 0
         end = len(text)
@@ -305,6 +351,8 @@ class _ReferenceReader:
                 if found < 0:
                     break
                 position = known = found + len(self._until)
+                parts.append(self._change(text[done:position]))
+                done = position
                 self._until = ""
             match = (_DOCTYPE_MARKUP if self._doctype_level else pattern).search(text, position)
             if match is None:
@@ -318,14 +366,17 @@ class _ReferenceReader:
                 self._tag = _tag_state(self._tag, text, known, start)
                 known = start
                 if not self._is_reference(_REFERENCE.match(text, start)):
-                    parts.append(self._add_escape(text[done:position]))
+                    parts += [self._change(text[done:position]), _ESCAPE]
                     done = position
             elif markup in _MARKUP_END:
+                parts.append(self._change(text[done:start]))
+                done = start
                 self._until = _MARKUP_END[markup]
                 self._tag = None
             else:
+                parts.append(self._change(text[done:position]))
                 self._read_doctype(text, start, position)
-                known = position
+                done = known = position
         if not final:
             end = min(end, self._cut(text, position))
         if self._doctype_level:
@@ -333,9 +384,16 @@ class _ReferenceReader:
             self._doctype_start = 0
         elif not self._until:
             self._tag = _tag_state(self._tag, text, known, end)
-        self._move(text[done:end])
+        parts.append(self._change(text[done:end]))
         self._held = text[end:]
-        return "".join([*parts, text[done:end]])
+        changed = "".join(parts)
+        self._move(text[:end], changed)
+        return changed
+
+    def _change(self, text: str) -> str:
+        """A part of the document as the parser gets it. The current state applies to all of it."""
+        # References in attributes are changed too, which has no effect.
+        return text if self._until or self._doctype_level else _number_references(text)
 
     def _cut(self, text: str, position: int) -> int:
         """Where the end of ``text`` starts that can be a part of markup; ``position`` or later."""
@@ -356,14 +414,6 @@ class _ReferenceReader:
             self._doctype_level = 0
             self._prolog += text[self._doctype_start : end]
 
-    def _add_escape(self, text: str) -> str:
-        """Complete the "&" at the end of ``text`` and remember the position."""
-        self._move(text)
-        self._added_lines.append(self._line)
-        self._added_columns.append(self._column)
-        self._column += len(_ESCAPE)
-        return text + _ESCAPE
-
     def _is_reference(self, match: re.Match[str] | None) -> bool:
         """Whether the parser can read a reference at the current position."""
         if match is None:
@@ -380,24 +430,63 @@ class _ReferenceReader:
             self._entities = _internal_entities(self._encode(self._prolog + "<_/>"))
         return (name.encode("latin-1").decode(self._encoding, "replace") if self._encoding else name) in self._entities
 
-    def _move(self, text: str) -> None:
-        """Move the position past ``text``."""
-        newlines = text.count("\n")
+    def _move(self, source: str, changed: str) -> None:
+        """Move the position past a part of the source that was returned as ``changed``."""
+        self._recent.append((self._line, self._column, self._added, source, changed))
+        self._recent_size += len(source)
+        while self._recent_size - len(self._recent[0][3]) > _RECENT_SIZE:
+            self._recent_size -= len(self._recent.popleft()[3])
+        newlines = source.count("\n")
         if newlines:
             self._line += newlines
-            self._column = 1
-            text = text[text.rfind("\n") + 1 :]
+            self._column, self._added = 1, 0
+            source, changed = source[source.rfind("\n") + 1 :], changed[changed.rfind("\n") + 1 :]
+        self._column += len(self._characters(source))
+        self._added += len(changed) - len(source)
+
+    def _characters(self, text: str) -> str:
+        """A text with one character for each one that the parser counts."""
         if self._encoding == "utf-8" and not text.isascii():
-            # The parser counts characters: without the bytes that continue one.
-            self._column += len(text.encode("latin-1").translate(None, bytes(range(0x80, 0xC0))))
-        else:
-            self._column += len(text)
+            # Without the bytes that continue a character.
+            return text.encode("latin-1").translate(None, bytes(range(0x80, 0xC0))).decode("latin-1")
+        return text
+
+    def _find_error(self) -> None:
+        """Remember where the last mistake is in the source while that part of the text is kept."""
+        errors = self.error_log()
+        error = _last_error(errors, self._errors_seen)
+        self._errors_seen = len(errors)
+        # The same choice as by ``_last_error()`` for the whole log.
+        if error is not None and (self._error is None or error.type_name != "ERR_DOCUMENT_END"):
+            self._error = (error.line, error.column, self._find_column(error.line, error.column))
+
+    def _find_column(self, line: int, column: int) -> int:
+        """Column in the source for a position in the returned text, if this part is still kept."""
+        part = next((p for p in reversed(self._recent) if (p[0], p[1] + p[2]) <= (line, column)), None)
+        if part is None:
+            return column
+        start_line, start_column, added, source, changed = part
+        if line > start_line:
+            start_column, added = 1, 0
+        # Only this line. There is no line break in a reference.
+        lines = slice(line - start_line, line - start_line + 1)
+        source = self._characters("".join(source.split("\n", lines.stop)[lines]))
+        changed = self._characters("".join(changed.split("\n", lines.stop)[lines]))
+        before = 0
+        for match in _NUMBER_REFERENCE.finditer(changed, 0, max(0, column - start_column - added)):
+            start = match.start() - before
+            if not source.startswith(match[0], start):
+                predefined = _PREDEFINED_REFERENCE.match(source, start)
+                before += len(match[0]) - (len(predefined[0]) if predefined else 1)
+        return column - added - before
 
     def source_column(self, line: int, column: int) -> int:
-        """Column in the source for a position that lxml reports."""
-        first, last = bisect_left(self._added_lines, line), bisect_right(self._added_lines, line)
-        added = bisect_right(self._added_columns, column - len(_ESCAPE), first, last) - first
-        return self._source.source_column(line, column - added * len(_ESCAPE))
+        """Column in the source for the position of the last mistake that lxml reports."""
+        if self._error is not None and self._error[:2] == (line, column):
+            column = self._error[2]
+        else:
+            column = self._find_column(line, column)
+        return self._source.source_column(line, column)
 
 
 class _TailReader:
@@ -479,10 +568,8 @@ def _open_elements(root: Any, tags: list[str]) -> list[Any]:
 def _break_message(root: Any, errors: list[Any], source: _ReferenceReader) -> str:
     """Describe where a document breaks off."""
     message = f"the XML document is truncated or damaged: <{_qualified_name(root)}> is not closed"
-    # libxml2 before 2.14 also reports "Extra content at the end" here, which is misleading.
-    own = [e for e in errors if e.type_name != "ERR_DOCUMENT_END"] or errors
-    if own:
-        last = own[-1]
+    last = _last_error(errors)
+    if last is not None:
         column = source.source_column(last.line, last.column)
         message += f" (last error: {last.message}, line {last.line}, column {column})"
     return message
@@ -530,6 +617,7 @@ def _parse_stream(etree: Any, source: Any, parser: Any, recover: bool) -> Any:
     if not recover:
         return etree.parse(source, parser=parser)
     references = _ReferenceReader(_PrologReader(source))
+    references.error_log = lambda: parser.error_log
     reader = _TailReader(references)
     tree = etree.parse(reader, parser=parser)
     root = tree.getroot()
@@ -583,15 +671,20 @@ def _checked_events(etree: Any, source: Any, kwargs: dict[str, Any]) -> Iterator
     references = _ReferenceReader(_PrologReader(source))
     reader = _TailReader(references)
     context = etree.iterparse(reader, **kwargs)
+    references.error_log = lambda: context.error_log
     item: Any = None
     late: list[Any] = []
-    for item in context:
-        if reader.exhausted:
-            # Elements that no tag has closed, and those that the parser has held back: after an
-            # unescaped "&" that _ReferenceReader did not change it waits for a ";".
-            late = [item, *context]
-            break
-        yield item
+    try:
+        for item in context:
+            if reader.exhausted:
+                # Elements that no tag has closed, and those that the parser has held back: after an
+                # unescaped "&" that _ReferenceReader did not change it waits for a ";".
+                late = [item, *context]
+                break
+            yield item
+    finally:
+        # Otherwise the parser and its source refer to each other, and only the garbage collector frees them.
+        references.error_log = list
 
     root = context.root
     if root is None:

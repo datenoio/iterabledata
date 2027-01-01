@@ -130,7 +130,7 @@ Becomes:
 - **Entities of the document type** (`<!ENTITY co "ACME">`) are not resolved in a text, for security reasons. They stay as `&co;` too.
 - **Attributes**: an unknown entity stays as it is written too: `k="a&nbsp;b"` is read as `a&nbsp;b`. An entity of the document type is resolved here, as RDF/XML needs it for `&xsd;string`.
 - **Unescaped `&`**: an `&` that does not start a reference stays in the text: `<n>AT & T</n>` is read as `AT & T`. So does a reference to a character that XML does not allow, such as `&#0;`. Files in UTF-32, ISO-2022 and HZ encodings are the exception: the parser leaves out the `&`, and every `&amp;`, `&lt;` and `&gt;` in a text after it.
-- **Other mistakes**: after a control character or a `--` inside a comment, the parser still leaves out every `&amp;`, `&lt;` and `&gt;` in the texts that follow.
+- **Other mistakes**: after a control character, a `--` inside a comment, a `]]>` in a text or a wrong end tag, the texts that follow keep their `&amp;`, `&lt;` and `&gt;`. The control character itself is left out. There are two exceptions: in files in UTF-32, ISO-2022 and HZ encodings, the parser leaves out these references after the mistake, and in all files it leaves out an entity of the document type, such as `&co;`, in a text after it.
 - **Mixed content**: `#text` is the text before the first child element. Text after a child element is not read.
 
 ## Error Handling
