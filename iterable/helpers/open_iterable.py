@@ -9,7 +9,7 @@ from collections.abc import Callable
 from typing import Any, Literal, Protocol, cast, runtime_checkable
 
 from ..base import BaseIterable
-from ..exceptions import FormatDetectionError, IterableDataError, ReadError
+from ..exceptions import FormatDetectionError, IterableDataError, ReadError, WriteNotSupportedError
 from ..types import CodecArgs, IterableArgs
 from .debug import file_io_logger, format_detection_logger, is_debug_enabled
 from .detect import (
@@ -22,9 +22,11 @@ from .detect import (
     _extension_is_ambiguous,
     _get_codec_registry,
     _get_format_registry,
+    _split_extension,
     detect_file_type,
     unsupported_compound_format,
 )
+from .parquet_dataset import PARQUET_SUFFIX, ParquetDatasetFiles, find_dataset_files, is_glob_pattern
 
 # Cloud storage URI schemes supported
 CLOUD_STORAGE_SCHEMES = {
@@ -474,6 +476,78 @@ def _validate_engine_support(engine: str, detected_filetype: str | None, detecte
         )
 
 
+def _open_with_duckdb(**kwargs: Any) -> BaseIterable:
+    """Construct the DuckDB engine iterable, or explain that duckdb is missing."""
+    try:
+        from ..engines.duckdb import DuckDBEngineIterable
+    except ImportError as e:
+        raise ImportError("DuckDB engine requires the 'duckdb' dependency. Install it with: pip install duckdb") from e
+    return cast(BaseIterable, DuckDBEngineIterable(**kwargs))
+
+
+def _parquet_by_name(filename: str, iterableargs: IterableArgs) -> bool | None:
+    """Whether the explicit format or the extension says Parquet; None if neither names a format."""
+    explicit_format = iterableargs.get("format")
+    if explicit_format:
+        return str(explicit_format).lower() == "parquet"
+    extension = _split_extension(os.path.basename(os.path.normpath(filename)))[1].lower()
+    if extension in _get_format_registry() or extension.rpartition(".")[2] in _get_codec_registry():
+        return bool(extension == "parquet")
+    return None
+
+
+def _find_parquet_dataset(filename: str, iterableargs: IterableArgs) -> ParquetDatasetFiles | None:
+    """Resolve a directory or a glob pattern to Parquet files; None if it is not a Parquet dataset."""
+    is_pattern = is_glob_pattern(filename)
+    if not is_pattern and not os.path.isdir(filename):
+        return None
+    is_parquet = _parquet_by_name(filename, iterableargs)
+    if is_parquet is False:
+        return None
+
+    dataset = find_dataset_files(filename)
+    if dataset.table_format is not None:
+        table = f"'{dataset.table_path}' is a table in the format '{dataset.table_format}'"
+        if not iterableargs.get("format"):
+            raise FormatDetectionError(
+                filename=filename,
+                reason=f"{table}. Open the table with format='{dataset.table_format}'. With format='parquet' its data "
+                "files are read as they are, including deleted and superseded rows.",
+            )
+        warnings.warn(
+            f"{table}: reading its Parquet files directly can return deleted and superseded rows.",
+            UserWarning,
+            stacklevel=4,
+        )
+    if not dataset.files and is_pattern:
+        raise FileNotFoundError(f"File not found: no files match the pattern '{filename}'.")
+    if not dataset.files and is_parquet:
+        raise FileNotFoundError(
+            f"File not found: no '*{PARQUET_SUFFIX}' files in the directory '{filename}'. "
+            "Use a pattern to read files with other names."
+        )
+    if is_parquet is None and not all(name.lower().endswith(PARQUET_SUFFIX) for name in dataset.files):
+        return None
+    return dataset if dataset.files else None
+
+
+def _open_parquet_dataset(
+    dataset: ParquetDatasetFiles, filename: str, engine: str, iterableargs: IterableArgs
+) -> BaseIterable:
+    """Open the files of a Parquet dataset as one source."""
+    codec_hint = iterableargs.get("codec")
+    if codec_hint is not None and _codec_hint_id(codec_hint) is not None:
+        raise ValueError(f"Codec {codec_hint!r} cannot be used with a directory or a pattern of Parquet files")
+    options = {key: value for key, value in iterableargs.items() if key != "codec"}
+    if engine == "duckdb":
+        return _open_with_duckdb(filename=filename, mode="r", options=options, files=dataset)
+    _datatype_class("parquet")  # raises with the install hint when pyarrow is missing
+    from ..datatypes.parquet_dataset import ParquetDatasetIterable
+
+    source: BaseIterable = ParquetDatasetIterable(filename, options=options, files=dataset)
+    return source
+
+
 def _build_source(
     datatype_cls: type[BaseIterable],
     result: FileTypeResult,
@@ -504,16 +578,7 @@ def _build_source(
         codec = codec_cls(filename=filename, mode=mode, options=codecargs)
         return _instantiate_datatype(datatype_cls, codec=codec, mode=normalized_mode, options=iterableargs)
     if engine == "duckdb":
-        try:
-            from ..engines.duckdb import DuckDBEngineIterable
-        except ImportError as e:
-            raise ImportError(
-                "DuckDB engine requires the 'duckdb' dependency. Install it with: pip install duckdb"
-            ) from e
-        return cast(
-            BaseIterable,
-            DuckDBEngineIterable(filename=filename, mode=normalized_mode, options=iterableargs),
-        )
+        return _open_with_duckdb(filename=filename, mode=normalized_mode, options=iterableargs)
     return _instantiate_datatype(datatype_cls, filename=filename, mode=normalized_mode, options=iterableargs)
 
 
@@ -633,6 +698,15 @@ def _open_file_iterable(
         raise ValueError(
             "DuckDB engine does not support cloud storage URIs. Use engine='internal' for cloud storage files."
         )
+    if not is_cloud_uri:
+        if normalized_mode == "r":
+            dataset = _find_parquet_dataset(filename, iterableargs)
+            if dataset is not None:
+                return _open_parquet_dataset(dataset, filename, engine, iterableargs)
+        elif os.path.isdir(filename) and _parquet_by_name(filename, iterableargs):
+            raise WriteNotSupportedError(
+                "parquet", f"'{filename}' is a directory, and partitioned writes are not supported"
+            )
     storage_options = iterableargs.get("storage_options", {})
     cloud_stream: Any = None
     if is_cloud_uri and normalized_mode == "r":
