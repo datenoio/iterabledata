@@ -1,4 +1,4 @@
-"""Reading the child elements and the text of lxml elements.
+"""Reading the child elements, the text and the XML content of lxml elements.
 
 lxml gives comments, processing instructions and entities that it did not resolve
 as child nodes of an element. Their ``tag`` is a function instead of a name, and the
@@ -7,8 +7,10 @@ text after them is in their ``tail``, not in the ``text`` of the element.
 
 from __future__ import annotations
 
+import copy
 import html
 from typing import Any
+from xml.sax.saxutils import escape
 
 
 def child_elements(elem: Any) -> list[Any]:
@@ -43,6 +45,24 @@ def element_text(elem: Any, html_entities: bool = False) -> str | None:
         if node.tail:
             parts.append(node.tail)
     return "".join(parts) or None
+
+
+def element_xml(elem: Any) -> str:
+    """Content of an element as XML: its text and child nodes, without its own tags.
+
+    Each child element declares the namespaces that it uses, so the content can be read without
+    the rest of the document.
+    """
+    from lxml import etree
+
+    parts = [escape(elem.text or "")]
+    for node in elem:
+        if isinstance(node.tag, str):
+            # lxml declares all namespaces that are known at this place. Keep those in use.
+            node = copy.deepcopy(node)
+            etree.cleanup_namespaces(node)
+        parts.append(etree.tostring(node, encoding="unicode"))
+    return "".join(parts)
 
 
 def _is_entity(node: Any) -> bool:

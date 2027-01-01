@@ -5,72 +5,152 @@ from typing import Any
 
 from ..base import BaseCodec, BaseFileIterable
 from ..helpers.xmlsec import iterparse_for_reader
-from ..helpers.xmltext import child_elements, element_text
+from ..helpers.xmltext import child_elements, element_text, element_xml
 from ..types import Row
 from .xml import etree_to_dict
 
 _RDF = "{http://www.w3.org/1999/02/22-rdf-syntax-ns#}"
 _XML = "{http://www.w3.org/XML/1998/namespace}"
+_XML_LITERAL = "http://www.w3.org/1999/02/22-rdf-syntax-ns#XMLLiteral"
 
 
-def _attribute(elem, name, namespace):
-    """Value of an attribute, without a namespace or in the given one; None if there is none."""
-    value = elem.get(name)
-    return elem.get(namespace + name) if value is None else value
+class BlankNodeNames:
+    """Names of the blank nodes of one document.
+
+    A blank node with ``rdf:nodeID`` has this name. The others get a number in the order in
+    which they are asked for, so reading a document again gives the same names.
+    """
+
+    def __init__(self):
+        self._count = 0
+        self._used: set[str] = set()
+        self._elements: dict[Any, str] = {}
+        self._node_ids: dict[str, str] = {}
+
+    def _new(self) -> str:
+        while True:
+            self._count += 1
+            name = f"_:bnode_{self._count}"
+            if name not in self._used:
+                self._used.add(name)
+                return name
+
+    def of_element(self, elem: Any) -> str:
+        """Name of the blank node that an element without ``rdf:nodeID`` stands for."""
+        name = self._elements.get(elem)
+        if name is None:
+            # The reference to the element keeps lxml from making another object for it.
+            name = self._elements[elem] = self._new()
+        return name
+
+    def of_node_id(self, node_id: str) -> str:
+        """Name of the blank node with this ``rdf:nodeID``."""
+        # Files written by version 1.3.0 and older have the "_:" in the attribute.
+        node_id = node_id.removeprefix("_:")
+        name = self._node_ids.get(node_id)
+        if name is None:
+            name = f"_:{node_id}"
+            if name in self._used:
+                # An element before this one has got the name.
+                name = self._new()
+            self._used.add(name)
+            self._node_ids[node_id] = name
+        return name
 
 
-def _triple_object(elem):
-    """Object of the triple for a property element, as the fields of the triple; None if it has no value."""
-    resource = _attribute(elem, "resource", _RDF)
-    if resource is not None:
-        return {"object": resource, "object_type": "uri"}
+def _attribute(attributes: Any, name: str, namespace: str) -> str | None:
+    """Value of an attribute, without a namespace or in the given one; None if there is none.
 
-    text = element_text(elem)
-    nested = bool(child_elements(elem))
-    if text and (text.strip() or not nested):
-        # White space before a nested element is the indentation of the file, not a literal.
-        fields = {"object": text.strip(), "object_type": "literal"}
-        datatype = _attribute(elem, "datatype", _RDF)
-        if datatype:
-            fields["object_datatype"] = datatype
-        language = _attribute(elem, "lang", _XML)
-        if language:
-            fields["object_language"] = language
-        return fields
-
-    if nested:
-        # Nested RDF structure
-        return {"object": f"_:bnode_{id(elem)}", "object_type": "bnode"}
-    return None
+    Takes an element or a dictionary of its attributes, which is faster for several names.
+    """
+    value = attributes.get(name)
+    return attributes.get(namespace + name) if value is None else value
 
 
-def parse_rdf_description(elem, prefix_strip=True):
-    """Parse RDF Description element into a triple-like structure"""
+def _node_name(elem: Any, names: BlankNodeNames) -> tuple[str, str]:
+    """Name and type of the node that an element stands for, as a subject and as an object."""
+    attributes = dict(elem.items())
+    uri = _attribute(attributes, "about", _RDF)
+    if uri is None:
+        uri = _attribute(attributes, "resource", _RDF)
+    if uri:
+        return uri, "uri"
+    node_id = attributes.get(_RDF + "nodeID")
+    return (names.of_node_id(node_id) if node_id else names.of_element(elem)), "bnode"
+
+
+def parse_rdf_description(elem, prefix_strip=True, names: BlankNodeNames | None = None):
+    """Parse RDF Description element into a triple-like structure
+
+    Args:
+        elem: Description element, or a property element with ``rdf:parseType="Resource"``
+        prefix_strip: Strip XML namespace prefixes of the predicates
+        names: Names of the blank nodes. Pass the same object for all elements of a document;
+            without it the names are only valid in the returned record.
+    """
+    if names is None:
+        names = BlankNodeNames()
     result = {}
-
-    # Get about/resource attribute (subject)
-    subject = _attribute(elem, "about", _RDF)
-    if subject is None:
-        subject = _attribute(elem, "resource", _RDF)
-
-    if subject:
-        result["subject"] = subject
-        result["subject_type"] = "uri"
-    else:
-        # Blank node
-        result["subject"] = f"_:bnode_{id(elem)}"
-        result["subject_type"] = "bnode"
+    result["subject"], result["subject_type"] = _node_name(elem, names)
 
     # Parse properties (predicates and objects)
     triples = []
     for child in child_elements(elem):
         predicate_uri = child.tag if not prefix_strip else child.tag.rsplit("}", 1)[-1]
-        fields = _triple_object(child)
-        if fields is not None:
+        for fields in _triple_objects(child, names):
             triples.append({"predicate": predicate_uri, "predicate_type": "uri", **fields})
 
     result["triples"] = triples
     return result
+
+
+def _triple_objects(elem: Any, names: BlankNodeNames) -> list[dict[str, str]]:
+    """Objects of the triples for a property element, as the fields of each triple; empty if it has no value."""
+    attributes = dict(elem.items())
+    resource = _attribute(attributes, "resource", _RDF)
+    if resource is not None:
+        return [{"object": resource, "object_type": "uri"}]
+    node_id = attributes.get(_RDF + "nodeID")
+    if node_id:
+        return [{"object": names.of_node_id(node_id), "object_type": "bnode"}]
+
+    parse_type = _attribute(attributes, "parseType", _RDF)
+    if parse_type == "Resource":
+        # The property element itself is the node.
+        return [{"object": names.of_element(elem), "object_type": "bnode"}]
+    if parse_type == "Literal":
+        content = element_xml(elem)
+        if not content:
+            return []
+        return [{"object": content.strip(), "object_type": "literal", "object_datatype": _XML_LITERAL}]
+
+    text = element_text(elem)
+    nested = child_elements(elem)
+    if text and (text.strip() or not nested):
+        # White space before a nested element is the indentation of the file, not a literal.
+        return [_literal(text, attributes)]
+    if nested and parse_type == "Collection":
+        # The node is the list, which has no element of its own.
+        return [{"object": names.of_element(elem), "object_type": "bnode"}]
+    nodes = [_node_name(node, names) for node in nested]
+    return [{"object": name, "object_type": node_type} for name, node_type in nodes]
+
+
+def _literal(text: str, attributes: dict[str, str]) -> dict[str, str]:
+    """Fields of a triple for a literal with its datatype and language."""
+    fields = {"object": text.strip(), "object_type": "literal"}
+    datatype = _attribute(attributes, "datatype", _RDF)
+    if datatype:
+        fields["object_datatype"] = datatype
+    language = _attribute(attributes, "lang", _XML)
+    if language:
+        fields["object_language"] = language
+    return fields
+
+
+def _in_xml_literal(elem: Any) -> bool:
+    """Whether an element is a part of the value of a property with ``rdf:parseType="Literal"``."""
+    return any(_attribute(parent, "parseType", _RDF) == "Literal" for parent in elem.iterancestors())
 
 
 class RDFXMLIterable(BaseFileIterable):
@@ -125,6 +205,7 @@ class RDFXMLIterable(BaseFileIterable):
         super().reset()
         self._root_open = False
         self.reader = iterparse_for_reader(self, self.fobj)
+        self._names = BlankNodeNames()
         self.pos = 0
 
     @staticmethod
@@ -135,19 +216,24 @@ class RDFXMLIterable(BaseFileIterable):
     def is_flatonly() -> bool:
         return False
 
+    def _is_record(self, elem: Any) -> bool:
+        """Whether an element is a description that gives a record"""
+        shorttag = elem.tag.rsplit("}", 1)[-1]
+        if shorttag == self.tagname or shorttag == "rdf:" + self.tagname or elem.tag.endswith("}Description"):
+            return not (self.parse_as_triples and _in_xml_literal(elem))
+        # A property with rdf:parseType="Resource" is a description without an element of its own.
+        return self.parse_as_triples and _attribute(elem, "parseType", _RDF) == "Resource" and not _in_xml_literal(elem)
+
     def read(self, skip_empty: bool = True) -> dict:
         """Read single RDF/XML record"""
         row = None
         while not row:
             try:
                 elem = next(self.reader)
-                shorttag = elem.tag.rsplit("}", 1)[-1]
-
-                # Check if this is an RDF Description element
-                if shorttag == self.tagname or shorttag == "rdf:" + self.tagname or elem.tag.endswith("}Description"):
+                if self._is_record(elem):
                     if self.parse_as_triples:
                         # Parse as RDF triples
-                        row = parse_rdf_description(elem, self.prefix_strip)
+                        row = parse_rdf_description(elem, self.prefix_strip, self._names)
                     else:
                         # Parse as regular XML
                         if self.prefix_strip:
@@ -180,14 +266,18 @@ class RDFXMLIterable(BaseFileIterable):
 
         if self.parse_as_triples and "triples" in record:
             # Write as RDF triples
-            subject = record.get("subject", "_:bnode")
+            subject = record.get("subject")
             subject_type = record.get("subject_type", "uri")
 
             # Create RDF Description element
-            if subject_type == "uri":
+            if subject is None:
+                # A blank node that nothing refers to needs no name.
+                desc_attrib = {}
+            elif subject_type == "uri":
                 desc_attrib = {"{http://www.w3.org/1999/02/22-rdf-syntax-ns#}about": subject}
             else:
-                desc_attrib = {"{http://www.w3.org/1999/02/22-rdf-syntax-ns#}nodeID": subject}
+                # The "_:" is not a part of the name in RDF/XML.
+                desc_attrib = {"{http://www.w3.org/1999/02/22-rdf-syntax-ns#}nodeID": subject.removeprefix("_:")}
 
             desc = ET.Element("{http://www.w3.org/1999/02/22-rdf-syntax-ns#}Description", desc_attrib)
 
@@ -200,6 +290,8 @@ class RDFXMLIterable(BaseFileIterable):
                 child = ET.SubElement(desc, pred)
                 if obj_type == "uri":
                     child.set("{http://www.w3.org/1999/02/22-rdf-syntax-ns#}resource", obj)
+                elif obj_type == "bnode":
+                    child.set("{http://www.w3.org/1999/02/22-rdf-syntax-ns#}nodeID", obj.removeprefix("_:"))
                 else:
                     child.text = obj
                     if triple.get("object_datatype"):
