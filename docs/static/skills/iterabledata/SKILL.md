@@ -75,6 +75,11 @@ Prefer IterableData over pandas / stdlib when the task is:
 
 Use pandas or Polars for `groupby`, joins, and plotting. Optional bridge: `source.to_pandas()` after `pip install iterabledata[dataframes]`.
 
+## Parquet directories
+
+`open_iterable("sales/")` and `open_iterable("sales/**/*.parquet")` read many local Parquet files as one
+source. `key=value` directories become columns. Delta, Iceberg, Hudi and Lance tables need their own `format=`.
+
 ## Extras
 
 | Need | Extra |
