@@ -85,7 +85,7 @@ GML_KEPT = {
 }
 
 GML_STRIPPED = {
-    "name": "A",
+    "name": ["G", "A"],
     "empty": None,
     "plain": "P",
     "owner": {"owner": {"Person": {"name": ["N", "M"], "@id": "p"}, "@href": "#o"}},
