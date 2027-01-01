@@ -16,7 +16,7 @@ except ImportError:
     clickhouse_connect = None
 
 from ..types import Row
-from ._sql_base import run_batched_ingest
+from ._sql_base import BatchCounts, run_batched_ingest
 from .core import IngestionResult
 from .identifiers import quote_columns, quote_table_name
 
@@ -60,9 +60,9 @@ def ingest(
         )
 
     start_time = time.time()
-    rows_processed = 0
-    rows_inserted = 0
+    counts = BatchCounts()
     errors: list[str] = []
+    client: Any = None
 
     try:
         client = clickhouse_connect.get_client(url=db_url)
@@ -70,27 +70,28 @@ def ingest(
         iterator = iter(iterable)
         first_row = next(iterator, None)
         if first_row is None:
-            client.close()
             return IngestionResult(elapsed_seconds=time.time() - start_time)
 
         if create_table:
             _create_text_table(client, table, first_row)
 
-        rows_processed, rows_inserted = run_batched_ingest(
+        run_batched_ingest(
             itertools.chain([first_row], iterator),
             batch=batch,
             progress=progress,
+            counts=counts,
             insert_batch=lambda rows: _insert_batch(client, table, rows),
         )
 
-        client.close()
-
     except Exception as e:
         errors.append(str(e))
+    finally:
+        if client is not None:
+            client.close()
 
     return IngestionResult(
-        rows_processed=rows_processed,
-        rows_inserted=rows_inserted,
+        rows_processed=counts.rows_processed,
+        rows_inserted=counts.rows_inserted,
         errors=errors,
         elapsed_seconds=time.time() - start_time,
     )
