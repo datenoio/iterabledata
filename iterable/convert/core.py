@@ -21,7 +21,7 @@ except ImportError:
 
 from ..base import BaseFileIterable
 from ..exceptions import WriteError
-from ..helpers.detect import is_flat, open_iterable
+from ..helpers.detect import _split_extension, is_flat, open_iterable
 from ..helpers.format_registry import get_descriptor
 from ..helpers.jsonvalues import encode_default
 from ..helpers.open_iterable import CLOUD_STORAGE_SCHEMES, _is_cloud_storage_uri
@@ -1080,6 +1080,8 @@ def _generate_output_filename(
     """
     Generate output filename from source file using pattern or extension.
 
+    The extension of ``data.csv.gz`` is ``csv.gz``, and that of ``report.v1.2.csv`` is ``csv``.
+
     Args:
         source_file: Path to source file
         dest_dir: Output directory path or cloud URL
@@ -1096,24 +1098,16 @@ def _generate_output_filename(
         # Extract components from source file
         name = source_path.name  # Full filename with extension
 
-        # Calculate base name (without any extensions)
-        base_name = source_path.name
-        for suffix in source_path.suffixes:
-            base_name = base_name.removesuffix(suffix)
-        stem = base_name
-
-        # Get all extensions as one string (e.g., ".csv.gz" -> "csv.gz")
-        ext = "".join(source_path.suffixes).lstrip(".")
+        # Base name and extension (e.g., "data.csv.gz" -> "data" and "csv.gz")
+        stem, ext = _split_extension(name)
 
         # Replace placeholders in pattern
         output_name = pattern.format(name=name, stem=stem, ext=ext)
         return _join_output_path(dest_dir, output_name)
     elif to_ext:
         # Use to_ext to replace extension
-        # Remove all extensions and add new one
-        base_name = source_path.name
-        for suffix in source_path.suffixes:
-            base_name = base_name.removesuffix(suffix)
+        # Remove the format and compression extensions and add new one
+        base_name, _ = _split_extension(source_path.name)
 
         # Add new extension (with dot)
         new_ext = to_ext if to_ext.startswith(".") else f".{to_ext}"
@@ -1379,7 +1373,8 @@ def bulk_convert(
                 Supports placeholders: {name} (full filename), {stem} (name without extension),
                 {ext} (extension). If None, uses to_ext or keeps original name.
         to_ext: Target file extension (e.g., 'parquet'). Used if pattern is None.
-                Extension replacement removes all existing extensions and adds the new one.
+                Replaces the format and compression extensions: 'data.csv.gz' becomes
+                'data.parquet'. Other dots stay: 'report.v1.2.csv' becomes 'report.v1.2.parquet'.
         iterableargs: Format-specific arguments for reading source files
         toiterableargs: Format-specific arguments for writing destination files
         scan_limit: Number of records to scan for schema detection (for flat formats)

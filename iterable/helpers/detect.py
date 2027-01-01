@@ -264,6 +264,30 @@ _COMPOUND_FORMATS: dict[str, str] = {
 }
 
 
+def _split_extension(name: str) -> tuple[str, str]:
+    """Split a file name into its stem and its extension, without the dot between them.
+
+    The extension is the last one. A codec extension takes the format extension before it along
+    (``data.csv.gz``: ``data`` and ``csv.gz``), and compound format extensions stay whole
+    (``x.otlp.json``). Any other dot belongs to the stem: ``report.v1.2.csv`` gives ``report.v1.2``
+    and ``csv``, so that the stems of different versions differ.
+    """
+    stem, last = os.path.splitext(name)
+    has_codec = last[1:].lower() in _get_codec_registry()
+    without_codec = stem if has_codec else name
+
+    for suffix in _COMPOUND_FORMATS:
+        compound_stem = without_codec[: -len(suffix) - 1]
+        if compound_stem and without_codec.lower().endswith(f".{suffix}"):
+            return compound_stem, name[len(compound_stem) + 1 :]
+
+    if has_codec:
+        format_stem, format_ext = os.path.splitext(stem)
+        if format_ext[1:].lower() in _get_format_registry():
+            stem = format_stem
+    return stem, name[len(stem) + 1 :]
+
+
 def _new_file_type_result(filename: str) -> FileTypeResult:
     """Initial (failed) detection result; detection stages fill it in."""
     return {

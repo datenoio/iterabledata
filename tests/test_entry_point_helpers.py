@@ -276,6 +276,40 @@ class TestBulkHelpers:
         out = _generate_output_filename("data/input.csv", "out", to_ext="parquet")
         assert out == os.path.join("out", "input.parquet")
 
+    @pytest.mark.parametrize(
+        ("name", "stem", "ext"),
+        [
+            ("one.csv", "one", "csv"),
+            ("one.csv.gz", "one", "csv.gz"),
+            ("ONE.CSV.GZ", "ONE", "CSV.GZ"),
+            ("one.gz", "one", "gz"),
+            # Other dots belong to the name, so that different versions get different outputs.
+            ("report.v1.2.csv", "report.v1.2", "csv"),
+            ("report.v1.2.csv.gz", "report.v1.2", "csv.gz"),
+            ("2024.01.01.csv", "2024.01.01", "csv"),
+            ("report.v1.gz", "report.v1", "gz"),
+            ("one.json.csv", "one.json", "csv"),
+            # The last extension is replaced even when it names no known format.
+            ("one.unknown", "one", "unknown"),
+            # Compound format extensions.
+            ("one.otlp.json", "one", "otlp.json"),
+            ("one.iati.xml.gz", "one", "iati.xml.gz"),
+            ("one.shp.zip", "one", "shp.zip"),
+            # A name is never empty.
+            (".csv.gz", ".csv", "gz"),
+            (".otlp.json", ".otlp", "json"),
+            ("noext", "noext", ""),
+        ],
+    )
+    def test_generate_output_filename_extensions(self, name, stem, ext):
+        source = os.path.join("data.v1", name)
+        assert _generate_output_filename(source, "out", to_ext="parquet") == os.path.join("out", f"{stem}.parquet")
+        assert _generate_output_filename(source, "out", to_ext=".parquet") == os.path.join("out", f"{stem}.parquet")
+        out = _generate_output_filename(source, "out", pattern="{stem}.parquet")
+        assert out == os.path.join("out", f"{stem}.parquet")
+        out = _generate_output_filename(source, "out", pattern="{name}-{stem}-{ext}")
+        assert out == os.path.join("out", f"{name}-{stem}-{ext}")
+
     def test_record_file_result_success(self):
         metrics = _BulkMetrics(start_time=0.0, total_files=1)
         result = ConversionResult(

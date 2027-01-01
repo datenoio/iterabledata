@@ -13,6 +13,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Faster InfluxDB Line Protocol, N-Triples and N-Quads parsing.** The character-by-character
   scans are replaced with regular expressions: about 3.3x faster per line for Line Protocol and
   2.4x for N-Triples and N-Quads. Records are unchanged.
+- **`bulk_convert()` gives other file names to compressed sources.** With `to_ext="parquet"` or
+  `pattern="{stem}.parquet"`, `data.csv.gz` is now written to `data.parquet`, as documented, instead
+  of `data.csv.parquet`. Code that looks for the old names must change, and a repeated run leaves the
+  files with the old names in place. `pattern="{name}.parquet"` is not affected.
+  - Compound format extensions are removed whole: `traces.otlp.json` gives `traces.parquet` instead
+    of `traces.otlp.parquet`, also for `.iati.xml`.
+  - Other dots stay in the name: `report.v1.2.csv` still gives `report.v1.2.parquet`. `{ext}` no longer
+    repeats them: it is `csv` for this file instead of `v1.2.csv`.
+  - `data.csv` and `data.csv.gz` in one call now have the same output name, which raises `ValueError`
+    before anything is written. Use `pattern="{name}.parquet"` to keep them apart.
 - `open_iterable()` raises `ValueError` for modes other than `r`, `w`, `rb` and `wb`. Mode `"a"` was
   accepted without appending.
 - NumPy output: a missing value is `NaN` instead of `0.0`, and a text value raises `WriteError`.
