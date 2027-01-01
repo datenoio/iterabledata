@@ -142,3 +142,18 @@ class TestZippedWrapper:
                 source.read_single()
         finally:
             source.close()
+
+    def test_read_passes_over_files_without_records(self, tmp_path):
+        """Any subclass gets the records of all files, also after files without records."""
+
+        class Lines(ZIPSourceWrapper):
+            def read_single(self):
+                return {"line": next(self.current_file).decode().strip()}
+
+        archive = tmp_path / "archive.zip"
+        with zipfile.ZipFile(archive, "w") as zf:
+            for num, content in enumerate(["", "", "a\nb\n", "", "", "c\n", ""]):
+                zf.writestr(f"{num}.txt", content)
+
+        with Lines(str(archive)) as source:
+            assert [row["line"] for row in source] == ["a", "b", "c"]
