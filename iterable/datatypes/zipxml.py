@@ -4,6 +4,7 @@ import zipfile
 from collections.abc import Iterator
 from typing import Any
 
+from ..exceptions import FormatParseError
 from ..helpers.xmlsec import iterparse_for_reader
 from .xml import etree_to_dict
 from .zipped import ZIPSourceWrapper
@@ -93,6 +94,14 @@ class ZIPXMLSource(ZIPSourceWrapper):
 
     def read_single(self) -> dict:
         """Read single XML record"""
+        if not self.tagname:
+            # Not subject to ``on_error``: no record can be read without it.
+            raise FormatParseError(
+                format_id=self.id(),
+                message="tagname parameter is required: the name of the element that holds one record, "
+                "for example ZIPXMLSource(filename, tagname='item')",
+                filename=self.filename,
+            )
         row = None
         while not row:
             elem = next(self.reader)
