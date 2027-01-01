@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Constructed example data -->
+<mes:GenericData xmlns:mes="http://www.sdmx.org/resources/sdmxml/schemas/v2_1/message"
+  xmlns:com="http://www.sdmx.org/resources/sdmxml/schemas/v2_1/common"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xmlns:gen="http://www.sdmx.org/resources/sdmxml/schemas/v2_1/data/generic">
+  <mes:Header>
+    <mes:ID>EXAMPLE</mes:ID>
+    <mes:Test>true</mes:Test>
+    <mes:Prepared>2027-01-01T00:00:00Z</mes:Prepared>
+    <mes:Sender id="EXAMPLE"/>
+    <mes:Structure structureID="RATES" dimensionAtObservation="TIME_PERIOD">
+      <com:Structure><Ref agencyID="EXAMPLE" id="RATES" version="1.0"/></com:Structure>
+    </mes:Structure>
+  </mes:Header>
+  <mes:DataSet structureRef="RATES" action="Replace">
+    <gen:Attributes><gen:Value id="SOURCE" value="Example"/></gen:Attributes>
+    <gen:Group type="Currency">
+      <gen:GroupKey><gen:Value id="CURRENCY" value="USD"/></gen:GroupKey>
+      <gen:Attributes><gen:Value id="TITLE" value="US dollar/Euro"/></gen:Attributes>
+    </gen:Group>
+    <gen:Group type="Currency">
+      <gen:GroupKey><gen:Value id="CURRENCY" value="GBP"/></gen:GroupKey>
+      <gen:Attributes><gen:Value id="TITLE" value="Pound sterling/Euro"/></gen:Attributes>
+    </gen:Group>
+    <gen:Series>
+      <gen:SeriesKey>
+        <gen:Value id="FREQ" value="M"/><gen:Value id="CURRENCY" value="USD"/>
+      </gen:SeriesKey>
+      <gen:Attributes>
+        <gen:Value id="UNIT_MULT" value="0"/><gen:Value id="DECIMALS" value="4"/>
+      </gen:Attributes>
+      <gen:Obs>
+        <gen:ObsDimension value="2026-11"/>
+        <gen:ObsValue value="1.1064"/>
+        <gen:Attributes><gen:Value id="OBS_STATUS" value="A"/></gen:Attributes>
+      </gen:Obs>
+      <gen:Obs>
+        <gen:ObsDimension value="2026-12"/>
+        <gen:ObsValue value="1.0752"/>
+        <gen:Attributes><gen:Value id="OBS_STATUS" value="P"/></gen:Attributes>
+      </gen:Obs>
+    </gen:Series>
+    <gen:Series>
+      <gen:SeriesKey>
+        <gen:Value id="FREQ" value="M"/><gen:Value id="CURRENCY" value="GBP"/>
+      </gen:SeriesKey>
+      <gen:Attributes>
+        <gen:Value id="UNIT_MULT" value="0"/><gen:Value id="DECIMALS" value="5"/>
+      </gen:Attributes>
+      <gen:Obs>
+        <gen:ObsDimension value="2026-11"/>
+        <gen:ObsValue value="100"/>
+        <gen:Attributes><gen:Value id="OBS_STATUS" value="A"/></gen:Attributes>
+      </gen:Obs>
+      <gen:Obs>
+        <gen:ObsDimension value="2026-12"/>
+        <gen:Attributes><gen:Value id="OBS_STATUS" value="M"/></gen:Attributes>
+      </gen:Obs>
+    </gen:Series>
+  </mes:DataSet>
+</mes:GenericData>

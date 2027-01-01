@@ -598,6 +598,11 @@ except ImportError:
     pass
 
 try:
+    from .sdmx import SDMXJSONIterable, SDMXMLIterable
+except ImportError:
+    pass
+
+try:
     from .las import LASIterable
 except ImportError:
     pass
@@ -754,6 +759,8 @@ __all__ = [
     "RDSIterable",
     "RecordIOIterable",
     "SASIterable",
+    "SDMXJSONIterable",
+    "SDMXMLIterable",
     "SAMIterable",
     "SequenceFileIterable",
     "ShapefileIterable",

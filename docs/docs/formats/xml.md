@@ -8,6 +8,8 @@ XML (eXtensible Markup Language) is a markup language for storing and transporti
 
 - `.xml` - Standard XML files
 
+Without `tagname` and `format`, an `.xml` file with an SDMX data message opens with the [SDMX reader](sdmx.md). Use `format='xml'` to get the XML reader, for example for `list_tables()`.
+
 ## Implementation Details
 
 ### Reading
@@ -194,4 +196,5 @@ XML files can be compressed with all supported codecs:
 ## Related Formats
 
 - [RDF/XML](rdfxml.md) - RDF data in XML format
+- [SDMX](sdmx.md) - Statistical data messages in XML and JSON
 - [WARC](warc.md) - Web archive format (may contain XML)

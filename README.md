@@ -194,6 +194,7 @@ This library simplifies data processing and conversion between formats while pre
 
 - **EDI** - X12 / EDIFACT segment streams (experimental)
 - **IATI** - Aid-transparency activity XML (`xml` extra; experimental)
+- **SDMX** - Statistical data messages of Eurostat, ECB, OECD and others: SDMX-ML (`xml` extra) and SDMX-JSON (read-only; experimental)
 
 ### CAD Formats
 
