@@ -6,7 +6,7 @@ Apache Parquet is a columnar storage format optimized for analytics workloads. I
 
 ## File Extensions
 
-- `.parquet` - Apache Parquet files
+- `.parquet` - Apache Parquet files, or a directory of Parquet files
 
 ## Implementation Details
 
@@ -81,6 +81,77 @@ finally:
     source.close()
 ```
 
+## Directories and Partitioned Datasets
+
+Spark, Trino, Hive and other tools write a table as a directory of Parquet files. `open_iterable()` reads such a directory, or a glob pattern, as one source:
+
+```python
+from iterable import open_iterable
+
+# sales/year=2023/part-0.parquet, sales/year=2024/part-0.parquet, ...
+with open_iterable('sales/') as source:
+    for row in source:
+        print(row)  # {'id': 1, 'amount': 9.5, 'year': 2023}
+
+with open_iterable('sales/year=2024/*.parquet') as source:
+    print(source.totals())
+```
+
+Only local paths are supported. A cloud URL (`s3://...`) must name one file. Datasets are read-only.
+
+**Files**
+
+- Files are read in path order. The list is fixed when the source is opened.
+- A directory is searched for `*.parquet` files at any depth. A pattern reads the files it matches, whatever their names are: use `open_iterable('export/*', format='parquet')` for files without an extension.
+- Names that start with `_` or `.` are skipped, such as `_SUCCESS` and `_temporary/`. Partition directories like `_key=1` are read.
+- A path that exists is never a pattern: `part[1].parquet` opens that file.
+- The directory name does not need the `.parquet` suffix.
+
+**Partition columns**
+
+- Directories named `key=value` below the opened directory, or below the fixed part of a pattern, become columns. Opening `sales/year=2024` therefore gives no `year` column.
+- A column is an integer only if all its values convert without change. `month=01` stays `"01"`, and dates stay strings.
+- `__HIVE_DEFAULT_PARTITION__` becomes `None`. Values are URL-decoded.
+- If the file has a column with the same name, the value from the path is used.
+- `iterableargs={'partitioning': None}` leaves the partition columns out.
+
+**Columns**
+
+- The columns are the union of the columns of all files. A column that a file lacks is `None` in its rows.
+- Integers and floating-point numbers of different sizes are combined into the larger type. Any other difference raises `FormatParseError` with the column and the file.
+
+**Lakehouse tables**
+
+A directory of a Delta Lake, Iceberg, Hudi or Lance table raises `FormatDetectionError` with the format to use. The data files of such a table can contain deleted and superseded rows. To read them anyway, pass `format='parquet'`; a `UserWarning` is shown.
+
+**Conversion**
+
+`convert('sales/', 'sales.parquet', use_native_batch=True)` merges a dataset into one file. A predicate on a partition column skips the files that cannot match:
+
+```python
+from iterable.convert import convert
+
+convert('sales/', 'sales-2024.parquet', use_native_batch=True,
+        selection={'predicate': ('year', '==', 2024)})
+```
+
+`bulk_convert()` converts each file of a directory separately.
+
+**DuckDB engine**
+
+`engine='duckdb'` reads the same files and columns, with these differences:
+
+| Case | `internal` | `duckdb` |
+|------|------------|----------|
+| Dates in partition keys | `str` | `datetime.date` |
+| Integer in one file, string in another | `FormatParseError` | `str` for all rows |
+| Some files lack a partition key | `None` | `FormatParseError` |
+| A key above the opened directory is also a file column | Column of the file | `ReadError` |
+
+**Performance**
+
+The footers of all files are read when the source is opened, so the opening time grows with the number of files.
+
 ## Parameters
 
 | Parameter | Type | Default | Required | Description |
@@ -91,6 +162,7 @@ finally:
 | `batch_size` | int | `1024` | No | Batch size for reading/writing. Larger values improve performance but use more memory. Recommended: 10,000-50,000 for writing. |
 | `keys` | list | None | Yes* | Column names. Required if `adapt_schema=False`. When `adapt_schema=True`, the columns are all fields of the first batch of data. |
 | `schema` | list | None | No | PyArrow schema definition. Advanced option for explicit schema control. |
+| `partitioning` | str | `hive` | No | Directories and patterns only. `None` leaves the partition columns out. |
 | `extra_fields` | str | `raise` | No | A field that is not in the columns: `raise` raises `WriteError`, `ignore` drops it. |
 
 \* Required when `adapt_schema=False`, optional when `adapt_schema=True`
@@ -128,6 +200,7 @@ except Exception as e:
 
 - **Schema mismatch**: When `adapt_schema=False`, all records must have the same keys. Use `adapt_schema=True` or ensure consistent structure.
 - **New field or fraction in a later batch** (`WriteError`): The columns and their types are fixed by the first batch. Put more records in the first `write_bulk()` call, increase `row_group_size` (or `scan_limit` in `convert()`), or set `extra_fields="ignore"` to drop new fields.
+- **Different types in the files of a directory** (`FormatParseError`): Read the files separately, or use `engine='duckdb'`, which turns the values into strings.
 - **Missing PyArrow**: Install `pyarrow` package: `pip install pyarrow`
 - **Write buffering**: Records are buffered - call `close()` or use context manager to ensure data is written
 
@@ -138,6 +211,8 @@ except Exception as e:
 3. **Schema complexity**: Complex nested schemas may require manual definition
 4. **Write buffering**: Records are buffered before writing (call `close()` to flush)
 5. **No streaming writes**: Schema must be known before writing (unless using adapt_schema)
+6. **No partitioned writes**: A directory of Parquet files can be read but not written
+7. **No cloud directories**: Directories and patterns must be local
 
 ## Compression Support
 
