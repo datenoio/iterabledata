@@ -8,13 +8,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Parquet directories and glob patterns are read as one source.** `open_iterable("sales/")` and
+  `open_iterable("sales/**/*.parquet")` work with the `internal` and `duckdb` engines and in `convert()`.
+  - `key=value` directories become columns. They are integers only when that does not change a value:
+    `month=01` stays `"01"`. `iterableargs={"partitioning": None}` leaves them out.
+  - The columns are the union of the columns of all files. Types that cannot be combined without changing
+    values raise `FormatParseError`.
+  - Predicates on partition columns skip the files that cannot match.
+  - Datasets are local and read-only.
+
+### Changed
+
+- **`engine="duckdb"` gives other results for a directory named `*.parquet`.** Columns that only some files
+  have are no longer dropped, files in `_temporary/` and other names that start with `_` or `.` are no
+  longer read, missing values are `None` instead of `NaN`, and dates in partition keys are `datetime.date`.
+- A Delta Lake, Iceberg, Hudi or Lance directory opened without a format raises `FormatDetectionError` with
+  the format to use. `engine="duckdb"` read the data files of such a directory if its name ended in
+  `.parquet`, including rows that the table had deleted. `format="parquet"` still reads them, with a
+  `UserWarning`.
+- Opening an existing directory as Parquet with `mode="w"` raises `WriteNotSupportedError` instead of
+  `IsADirectoryError`.
+
 ### Fixed
 
 - **Truncated XML-based files raise `FormatParseError`.** A file that breaks off, for example after an
   interrupted download, gave the records before the break and no error; for some of them the last record
   was incomplete. This applies to XML, ZIP XML, IATI, RDF/XML, GML, KML, KMZ and GPX.
   - `on_error="skip"` or `"warn"` gives the complete records before the break, without the incomplete one.
-  - Complete files with small mistakes, such as an unescaped `&` or text after the root element, are read
+  - Complete files with small mistakes, such as a control character or text after the root element, are read
     as before.
   - XML, ZIP XML, IATI and RDF/XML: an unescaped `<` in a text raises too. The parser ignores everything
     after it, so the rest of the records was lost without an error.
@@ -33,9 +56,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     coordinates and GPX `ele`, the entities of HTML count as their characters.
   - After an unknown entity the parser left out every `&amp;`, `&lt;` and `&gt;` in the rest of the file,
     also in other records. They are read now.
-  - In an attribute, the parser still leaves out an unknown entity: `k="a&nbsp;b"` is read as `ab`.
+- **XML-based files with an unescaped `&` keep their text.** `AT & T` was read as `AT  T`, and after the first
+  such `&` the parser left out every `&amp;`, `&lt;` and `&gt;` in the rest of the file, also in other records,
+  without an error. This applies to XML, ZIP XML, IATI, RDF/XML, GML, KML, KMZ and GPX.
+  - Every `&` that does not start a reference is read as it is written. So is a reference to a character that
+    XML does not allow, such as `&#0;`.
+  - An unknown entity in an attribute is read as it is written too: `k="a&nbsp;b"` gave `ab`. Entities that the
+    document type defines, such as `&xsd;` in RDF/XML, are still resolved there.
+  - A truncated file whose last tag has the name of the root element, and that also has an unescaped `&`,
+    raises `FormatParseError`. It was taken for a complete one.
+  - Files in UTF-32, ISO-2022 and HZ encodings are read as before.
+- **XML-based files with another mistake keep `&amp;`, `&lt;` and `&gt;` in their texts.** After a control
+  character, a `--` inside a comment, a `]]>` in a text, a wrong end tag or any other mistake that the parser
+  passes over, it left out every later `&amp;`, `&lt;`, `&gt;`, `&quot;` and `&apos;` in a text, also in other
+  records, without an error: `x &amp; y` was read as `x  y`. This applies to XML, ZIP XML, IATI, RDF/XML, GML,
+  KML, KMZ and GPX.
+  - Files in UTF-32, ISO-2022 and HZ encodings are read as before.
+  - An entity that the document type defines, such as `&co;`, is still left out in a text after such a mistake.
 - Reading an `.xml` file without `tagname` says that the parameter is required and how to pass it. The
   message was `'XMLIterable' object has no attribute 'tagname'`, and `on_error="skip"` gave no records.
+- `engine="duckdb"` uses an explicit `format`. A Parquet or JSON Lines file without an extension was parsed
+  as CSV.
+- `engine="duckdb"` reads the file `part[1].csv` when it exists. It was treated as a pattern, and the rows of
+  `part1.csv` were returned without an error.
 - **ZIP XML: files without records no longer end the reading.** When a file in the archive, other than the
   first one, had no element with the name in `tagname`, the records of all files after it were lost without
   an error. Other subclasses of `ZIPSourceWrapper` were affected too.

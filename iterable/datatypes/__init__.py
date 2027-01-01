@@ -363,6 +363,11 @@ except ImportError:
     pass
 
 try:
+    from .parquet_dataset import ParquetDatasetIterable
+except ImportError:
+    pass
+
+try:
     from .pcap import PCAPIterable
 except ImportError:
     pass
@@ -740,6 +745,7 @@ __all__ = [
     "NumPyIterable",
     "ODSIterable",
     "ORCIterable",
+    "ParquetDatasetIterable",
     "ParquetIterable",
     "PCAPIterable",
     "PGCopyIterable",

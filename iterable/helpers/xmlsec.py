@@ -6,22 +6,29 @@ or trigger network access during parsing. lxml is imported lazily because XML
 support is an optional dependency.
 
 Parsing uses lxml's recovery mode by default, so a document with small mistakes
-(an unescaped ``&``, an unknown entity, text after the root element) still gives
-its records. In this mode lxml also accepts a document that breaks off, for
-example after an interrupted download, and closes the open elements itself. The
-helpers raise :class:`XMLBreakError` in that case, because the rest of the
-records would be lost without notice.
+(a wrong end tag, text after the root element) still gives its records. In this
+mode lxml also accepts a document that breaks off, for example after an interrupted
+download, and closes the open elements itself. The helpers raise
+:class:`XMLBreakError` in that case, because the rest of the records would be lost
+without notice.
 
-An unknown entity such as ``&nbsp;`` is a fatal mistake only in a document without an
-external document type. libxml2 then goes on, but leaves out every later ``&amp;``,
-``&lt;`` and so on, in the following records too. In recovery mode the helpers therefore
-name an external document type, which is never loaded.
+After the first fatal mistake libxml2 goes on, but leaves out every later ``&amp;``, ``&lt;``
+and so on in a text, in the following records too. It never leaves out a reference to a character
+by its number. In recovery mode the helpers therefore change the data before the parser gets it:
+
+- They write the references to the five predefined entities as numbers: ``&#38;`` for ``&amp;``.
+- They name an external document type, which is never loaded. Without one, an unknown entity
+  such as ``&nbsp;`` is a fatal mistake.
+- They escape an ``&`` that does not start a reference, which is always a fatal mistake, and the
+  ``&`` of an unknown entity in an attribute, which libxml2 leaves out.
 """
 
 from __future__ import annotations
 
+import codecs
 import re
-from collections.abc import Iterator
+from collections import deque
+from collections.abc import Callable, Iterator
 from typing import Any
 
 # How much of the end of a document is kept to look for the end tag of the root element. lxml reads
@@ -30,6 +37,8 @@ _TAIL_SIZE = 65536
 # After an unescaped "&" the incremental parser holds everything back until it finds a ";". This
 # comment at the end of the data releases it and adds no mistake to a complete document.
 _RELEASE = b"<!--;-->"
+# Mistakes after which the incremental parser can take an end tag for that of another element.
+_UNBALANCED = {"ERR_TAG_NAME_MISMATCH", "ERR_GT_REQUIRED"}
 
 # External document type for documents without one. ``load_dtd=False`` keeps lxml from loading it.
 _EXTERNAL_ID = ' SYSTEM "_"'
@@ -41,6 +50,38 @@ _PROLOG = re.compile(
     r"(?P<doctype><!DOCTYPE\s+[^\s\[>]+(?=[\s\[>]))?",
     re.DOTALL,
 )
+
+# What is added after an "&" to escape it.
+_ESCAPE = "#38;"
+# The references to predefined entities as numbers. Most have the same length, so that a position in the
+# text stays the same.
+_PREDEFINED = {"amp": "&#38;", "lt": "&#60;", "gt": "&#62;", "quot": "&#034;", "apos": "&#039;"}
+_PREDEFINED_REFERENCE = re.compile(f"&({'|'.join(_PREDEFINED)});")
+_NUMBER_REFERENCE = re.compile("&#[0-9]+;")
+# How much of the text before the last read is kept to find the position of a mistake in the source. The
+# incremental parser can read a tag much later than it gets its start.
+_RECENT_SIZE = 1 << 20
+# The longest name that libxml2 accepts. A longer one without a ";" is not read to its end.
+_MAX_NAME = 50000
+# Every "&" except those of the predefined entities and of most character references, and the start of
+# the parts of a document in which it has no meaning. In the document type also what is needed to find
+# its end.
+_AMPERSAND = re.compile(
+    r"&(?!(?:amp|lt|gt|quot|apos|#0*(?:[1-9][0-9]{2,3}|3[2-9]|[4-9][0-9])"
+    r"|#x0*(?:[1-9a-fA-F][0-9a-fA-F]{2}|[2-9a-fA-F][0-9a-fA-F]));)"
+)
+_MARKUP = re.compile(rf"<(?:!(?:--|\[CDATA\[|DOCTYPE)|\?)|{_AMPERSAND.pattern}")
+_DOCTYPE_MARKUP = re.compile(r"<!--|<\?|[\"'\[\]>]")
+_MARKUP_END = {"<!--": "-->", "<![CDATA[": "]]>", "<?": "?>", '"': '"', "'": "'"}
+# Start of such a part, cut at the end of the data.
+_CUT_MARKUP = re.compile(r"<(?:!(?:-|\[[CDAT]*|D[OCTYP]*)?)?\Z")
+_REFERENCE = re.compile(
+    r"&(?:#0*(?P<decimal>[0-9]{1,7})|#x0*(?P<hexadecimal>[0-9a-fA-F]{1,6})"
+    r"|(?P<name>[A-Za-z_:\x80-\U0010ffff][-.:0-9A-Za-z_\x80-\U0010ffff]*));"
+)
+_CUT_REFERENCE = re.compile(r"&#?[-.:0-9A-Za-z_\x80-\U0010ffff]*\Z")
+# Characters that XML does not allow, also not as a number.
+_NOT_XML = re.compile(r"[^\t\n\r -\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
 
 
 class XMLBreakError(ValueError):
@@ -56,6 +97,21 @@ class XMLBreakError(ValueError):
         super().__init__(message)
         self.root = root
         self.open_elements = open_elements or []
+
+
+def _markup_codec(data: bytes) -> str | None:
+    """Codec that makes the markup at the start of a document readable.
+
+    Returns:
+        The codec; it gives the right text for UTF-16 only. None for UTF-32, which is left as it is.
+    """
+    if data.startswith((b"<\0\0\0", b"\0\0\0<", b"\xff\xfe\0\0", b"\0\0\xfe\xff")):
+        return None
+    if data.startswith((b"\xff\xfe", b"<\0")):
+        return "utf-16-le"
+    if data.startswith((b"\xfe\xff", b"\0<")):
+        return "utf-16-be"
+    return "latin-1"
 
 
 def _name_external_dtd(text: str) -> tuple[str, int, int] | None:
@@ -109,16 +165,15 @@ class _PrologReader:
 
     def _change(self, data: Any) -> Any:
         """The start of the document with an external document type; None if more data is needed."""
-        text, encoding, cut = data, None, None
+        text: Any = data
+        encoding, cut = None, None
         if not isinstance(data, str):
             if len(data) < 4:
                 # Can be a part of a byte order mark.
                 return None
-            encoding = "latin-1"
-            if data.startswith((b"\xff\xfe", b"<\0")):
-                encoding = "utf-16-le"
-            elif data.startswith((b"\xfe\xff", b"\0<")):
-                encoding = "utf-16-be"
+            encoding = _markup_codec(data)
+            if encoding is None:
+                return data
             cut = len(data) - len(data) % 2
             text = data[:cut].decode(encoding, "surrogatepass")
         changed = _name_external_dtd(text)
@@ -133,6 +188,310 @@ class _PrologReader:
         """Column in the source for a position that lxml reports."""
         added_line, added_column, length = self._added
         return column - length if line == added_line and column >= added_column + length else column
+
+
+def _content_pattern(text: str) -> re.Pattern[str]:
+    """The fastest pattern that finds what matters for an "&" in ``text``, outside of the document type."""
+    # Looking for one character first is much faster.
+    if ("!" in text and "<!" in text) or ("?" in text and "<?" in text):
+        return _MARKUP
+    return _AMPERSAND
+
+
+def _tag_state(state: str | None, text: str, start: int, end: int) -> str | None:
+    """Where the position ``end`` of a document is, if ``state`` is where ``start`` is.
+
+    Returns:
+        None in a text, a quotation mark in the value of an attribute, "" elsewhere in a tag.
+    """
+    tag = text.rfind("<", start, end)
+    if tag >= 0:
+        # It is not allowed in the value of an attribute, so it starts a tag.
+        state, start = "", tag + 1
+    while state is not None:
+        match = re.compile(state or "[\"'>]").search(text, start, end)
+        if match is None:
+            break
+        start = match.end()
+        state = "" if state else {">": None}.get(match[0], match[0])
+    return state
+
+
+def _internal_entities(document: Any) -> set[str]:
+    """Entities of a document type that can stand in an attribute."""
+    from lxml import etree
+
+    try:
+        dtd = etree.fromstring(document, hardened_xml_parser()).getroottree().docinfo.internalDTD
+        # An external entity has no content, and a "<" is a fatal mistake in an attribute.
+        return {e.name for e in dtd.iterentities() if e.orig is not None and "<" not in e.content}
+    except (etree.XMLSyntaxError, AttributeError):
+        # Not a document type that the parser can read.
+        return set()
+
+
+def _number_references(text: str) -> str:
+    """Write the references to predefined entities in a text as numbers."""
+    if "&" not in text:
+        return text
+    if text.count("&") * 32 > len(text):
+        # Faster for many references, slower for a few.
+        for name, number in _PREDEFINED.items():
+            text = text.replace(f"&{name};", number)
+        return text
+    parts = _PREDEFINED_REFERENCE.split(text)
+    parts[1::2] = [_PREDEFINED[name] for name in parts[1::2]]
+    return "".join(parts)
+
+
+def _last_error(errors: Any, start: int = 0) -> Any:
+    """The last fatal mistake in an error log from the index ``start`` on; None if there is none."""
+    last = None
+    for index in range(len(errors) - 1, start - 1, -1):
+        error = errors[index]
+        if error.level_name == "FATAL":
+            if error.type_name != "ERR_DOCUMENT_END":
+                return error
+            # libxml2 2.9 also reports "Extra content at the end" where a document breaks off,
+            # which is misleading.
+            last = last or error
+    return last
+
+
+class _ReferenceReader:
+    """File-like source for lxml that changes every reference and "&" the parser could leave out.
+
+    See the module description. Comments, CDATA sections, processing instructions and the document
+    type stay as they are. So does the whole document in an encoding in which the byte of an "&"
+    can be a part of another character.
+    """
+
+    def __init__(self, source: _PrologReader):
+        self._source = source
+        self._started = False
+        # Functions between the data and a text. Without them the data stays as it is.
+        self._decoder: Any = None
+        self._encode: Any = None
+        # Encoding of a text that has one character for each byte.
+        self._encoding: str | None = None
+        # The end of the data that was read, if it is cut in a reference or in "<!--" and so on.
+        self._held = ""
+        # What ends the comment, CDATA section and so on that the text is in.
+        self._until = ""
+        self._tag: str | None = None
+        # None before the document type, 1 in it, 2 in its internal part "[...]", 0 after it.
+        self._doctype_level: int | None = None
+        self._doctype_start = 0
+        # XML declaration and document type, and the entities defined there.
+        self._prolog = ""
+        self._entities: set[str] | None = None
+        # Position in the source after the returned text, and how many more characters the last line
+        # has in the returned text.
+        self._line = 1
+        self._column = 1
+        self._added = 0
+        # The last parts of the text: these three values at the start of the part, the part in the
+        # source and as it was returned.
+        self._recent: deque[tuple[int, int, int, str, str]] = deque()
+        self._recent_size = 0
+        # Gives the error log of the parser, and how much of it was looked at.
+        self.error_log: Callable[[], Any] = list
+        self._errors_seen = 0
+        # The last mistake: its line and column for the parser, and its column in the source.
+        self._error: tuple[int, int, int] | None = None
+
+    def read(self, size: int = -1) -> Any:
+        self._find_error()
+        while True:
+            data = self._source.read(size)
+            if data and not self._started:
+                self._started = True
+                self._find_encoding(data)
+            if self._encode is None:
+                return data
+            text = self._decoder.decode(data) if self._decoder else data
+            changed = self._encode(self._escape(text, final=not data))
+            if not data:
+                if self._decoder:
+                    # A part of a character at the end of the document.
+                    changed += self._decoder.getstate()[0]
+                    self._decoder.reset()
+                return changed
+            if changed:
+                return changed
+
+    def _find_encoding(self, data: Any) -> None:
+        if isinstance(data, str):
+            self._encode = str
+            return
+        codec = _markup_codec(data)
+        if codec is None:
+            return
+        match = _PROLOG.match(data[:1000].decode(codec, "ignore"))
+        assert match is not None  # every part of the pattern is optional
+        if codec == "latin-1":
+            declared = re.search(r"\sencoding\s*=\s*[\"']([^\"']+)", match["declaration"])
+            self._encoding = declared[1] if declared else "utf-8"
+            if re.search("2022|hz", self._encoding, re.IGNORECASE):
+                return
+            try:
+                self._encoding = codecs.lookup(self._encoding).name
+            except LookupError:
+                self._encoding = codec
+        self._prolog = match["declaration"]
+        self._decoder = codecs.getincrementaldecoder(codec)("surrogatepass")
+        self._encode = lambda text: text.encode(codec, "surrogatepass")
+
+    def _escape(self, text: str, final: bool) -> str:
+        """The next part of the document with each reference and "&" changed that the parser could leave out."""
+        text = self._held + text
+        pattern = _content_pattern(text)
+        parts: list[str] = []
+        # Up to where the text is in ``parts``, was searched, and ``self._tag`` is right.
+        done = position = known = 0
+        end = len(text)
+        while True:
+            if self._until:
+                found = text.find(self._until, position)
+                if found < 0:
+                    break
+                position = known = found + len(self._until)
+                parts.append(self._change(text[done:position]))
+                done = position
+                self._until = ""
+            match = (_DOCTYPE_MARKUP if self._doctype_level else pattern).search(text, position)
+            if match is None:
+                break
+            markup = match[0]
+            start, position = match.span()
+            if markup == "&":
+                if not final and len(text) - start <= _MAX_NAME and _CUT_REFERENCE.match(text, start):
+                    end = start
+                    break
+                self._tag = _tag_state(self._tag, text, known, start)
+                known = start
+                if not self._is_reference(_REFERENCE.match(text, start)):
+                    parts += [self._change(text[done:position]), _ESCAPE]
+                    done = position
+            elif markup in _MARKUP_END:
+                parts.append(self._change(text[done:start]))
+                done = start
+                self._until = _MARKUP_END[markup]
+                self._tag = None
+            else:
+                parts.append(self._change(text[done:position]))
+                self._read_doctype(text, start, position)
+                done = known = position
+        if not final:
+            end = min(end, self._cut(text, position))
+        if self._doctype_level:
+            self._prolog += text[self._doctype_start : end]
+            self._doctype_start = 0
+        elif not self._until:
+            self._tag = _tag_state(self._tag, text, known, end)
+        parts.append(self._change(text[done:end]))
+        self._held = text[end:]
+        changed = "".join(parts)
+        self._move(text[:end], changed)
+        return changed
+
+    def _change(self, text: str) -> str:
+        """A part of the document as the parser gets it. The current state applies to all of it."""
+        # References in attributes are changed too, which has no effect.
+        return text if self._until or self._doctype_level else _number_references(text)
+
+    def _cut(self, text: str, position: int) -> int:
+        """Where the end of ``text`` starts that can be a part of markup; ``position`` or later."""
+        if self._until:
+            return max(position, len(text) - len(self._until) + 1)
+        match = _CUT_MARKUP.search(text, max(position, len(text) - 8))
+        return match.start() if match else len(text)
+
+    def _read_doctype(self, text: str, start: int, end: int) -> None:
+        """Follow the document type: ``text[start:end]`` is its start, its end or a square bracket."""
+        markup = text[start:end]
+        if markup == "<!DOCTYPE":
+            if self._doctype_level is None:
+                self._doctype_level, self._doctype_start = 1, start
+        elif markup in "[]":
+            self._doctype_level = 2 if markup == "[" else 1
+        elif self._doctype_level == 1:
+            self._doctype_level = 0
+            self._prolog += text[self._doctype_start : end]
+
+    def _is_reference(self, match: re.Match[str] | None) -> bool:
+        """Whether the parser can read a reference at the current position."""
+        if match is None:
+            return False
+        name, decimal = match["name"], match["decimal"]
+        if name is None:
+            number = int(decimal) if decimal else int(match["hexadecimal"], 16)
+            return number <= 0x10FFFF and _NOT_XML.match(chr(number)) is None
+        if self._tag is None and name.isascii():
+            # An unknown entity in a text is read as it is written. So is an escaped "&", which is why
+            # names that may have characters that XML does not allow there are escaped if unknown.
+            return True
+        if self._entities is None:
+            self._entities = _internal_entities(self._encode(self._prolog + "<_/>"))
+        return (name.encode("latin-1").decode(self._encoding, "replace") if self._encoding else name) in self._entities
+
+    def _move(self, source: str, changed: str) -> None:
+        """Move the position past a part of the source that was returned as ``changed``."""
+        self._recent.append((self._line, self._column, self._added, source, changed))
+        self._recent_size += len(source)
+        while self._recent_size - len(self._recent[0][3]) > _RECENT_SIZE:
+            self._recent_size -= len(self._recent.popleft()[3])
+        newlines = source.count("\n")
+        if newlines:
+            self._line += newlines
+            self._column, self._added = 1, 0
+            source, changed = source[source.rfind("\n") + 1 :], changed[changed.rfind("\n") + 1 :]
+        self._column += len(self._characters(source))
+        self._added += len(changed) - len(source)
+
+    def _characters(self, text: str) -> str:
+        """A text with one character for each one that the parser counts."""
+        if self._encoding == "utf-8" and not text.isascii():
+            # Without the bytes that continue a character.
+            return text.encode("latin-1").translate(None, bytes(range(0x80, 0xC0))).decode("latin-1")
+        return text
+
+    def _find_error(self) -> None:
+        """Remember where the last mistake is in the source while that part of the text is kept."""
+        errors = self.error_log()
+        error = _last_error(errors, self._errors_seen)
+        self._errors_seen = len(errors)
+        # The same choice as by ``_last_error()`` for the whole log.
+        if error is not None and (self._error is None or error.type_name != "ERR_DOCUMENT_END"):
+            self._error = (error.line, error.column, self._find_column(error.line, error.column))
+
+    def _find_column(self, line: int, column: int) -> int:
+        """Column in the source for a position in the returned text, if this part is still kept."""
+        part = next((p for p in reversed(self._recent) if (p[0], p[1] + p[2]) <= (line, column)), None)
+        if part is None:
+            return column
+        start_line, start_column, added, source, changed = part
+        if line > start_line:
+            start_column, added = 1, 0
+        # Only this line. There is no line break in a reference.
+        lines = slice(line - start_line, line - start_line + 1)
+        source = self._characters("".join(source.split("\n", lines.stop)[lines]))
+        changed = self._characters("".join(changed.split("\n", lines.stop)[lines]))
+        before = 0
+        for match in _NUMBER_REFERENCE.finditer(changed, 0, max(0, column - start_column - added)):
+            start = match.start() - before
+            if not source.startswith(match[0], start):
+                predefined = _PREDEFINED_REFERENCE.match(source, start)
+                before += len(match[0]) - (len(predefined[0]) if predefined else 1)
+        return column - added - before
+
+    def source_column(self, line: int, column: int) -> int:
+        """Column in the source for the position of the last mistake that lxml reports."""
+        if self._error is not None and self._error[:2] == (line, column):
+            column = self._error[2]
+        else:
+            column = self._find_column(line, column)
+        return self._source.source_column(line, column)
 
 
 class _TailReader:
@@ -240,18 +599,16 @@ def _open_elements(root: Any, tags: list[str]) -> list[Any]:
     return branch[: max(1, len(branch) - _closed_by_last_tags(tags))]
 
 
-def _break_message(root: Any, errors: list[Any], prolog: _PrologReader, released: bool = False) -> str:
+def _break_message(root: Any, errors: list[Any], source: _ReferenceReader, released: bool = False) -> str:
     """Describe where a document breaks off. ``released``: whether the data ended with ``_RELEASE``."""
     message = f"the XML document is truncated or damaged: <{_qualified_name(root)}> is not closed"
-    # libxml2 2.9 also reports "Extra content at the end" here, which is misleading.
-    own = [e for e in errors if e.type_name != "ERR_DOCUMENT_END"] or errors
-    if own:
-        last = own[-1]
+    last = _last_error(errors)
+    if last is not None:
         column = last.column
         if released and last.type_name in {"ERR_TAG_NOT_FINISHED", "ERR_DOCUMENT_END"}:
             # The parser reports these at the end of the data, which is after the added comment.
             column -= len(_RELEASE)
-        column = prolog.source_column(last.line, column)
+        column = source.source_column(last.line, column)
         message += f" (last error: {last.message}, line {last.line}, column {column})"
     return message
 
@@ -297,8 +654,9 @@ def safe_parse(source: Any, recover: bool = True) -> Any:
 def _parse_stream(etree: Any, source: Any, parser: Any, recover: bool) -> Any:
     if not recover:
         return etree.parse(source, parser=parser)
-    prolog = _PrologReader(source)
-    reader = _TailReader(prolog)
+    references = _ReferenceReader(_PrologReader(source))
+    references.error_log = lambda: parser.error_log
+    reader = _TailReader(references)
     tree = etree.parse(reader, parser=parser)
     root = tree.getroot()
     if root is None:
@@ -318,7 +676,7 @@ def _parse_stream(etree: Any, source: Any, parser: Any, recover: bool) -> Any:
     closed = any(e.type_name == "ERR_DOCUMENT_END" for e in errors) or _has_root_end_tag(root, tags)
     if closed or _is_complete(root, errors, tags):
         return tree
-    raise XMLBreakError(_break_message(root, errors, prolog), root=root, open_elements=_open_elements(root, tags))
+    raise XMLBreakError(_break_message(root, errors, references), root=root, open_elements=_open_elements(root, tags))
 
 
 def safe_iterparse(source: Any, events: tuple[str, ...] | None = None, recover: bool = True) -> Any:
@@ -352,14 +710,14 @@ def safe_iterparse(source: Any, events: tuple[str, ...] | None = None, recover: 
 
 
 def _check_end(
-    context: Any, reader: _TailReader, prolog: _PrologReader, last: Any, late: list[Any]
+    context: Any, reader: _TailReader, references: _ReferenceReader, last: Any, late: list[Any]
 ) -> tuple[list[Any], XMLBreakError | None]:
     """Find out whether a document that was read with ``iterparse`` breaks off.
 
     Args:
         context: The ``iterparse`` object, after its last event
         reader: Source of ``context``
-        prolog: Source of ``reader``, for the position of an error
+        references: Source of ``reader``, for the position of an error
         last: The last event before the end of the data, or the first of ``late``
         late: Events that came after the end of the data
 
@@ -376,8 +734,9 @@ def _check_end(
     tags = _tail_tags(reader.tail, root)
     # An unescaped "<" stops the incremental parser: it ignores the rest of the document.
     stopped = any(e.type_name == "ERR_NAME_REQUIRED" and e.message.startswith("StartTag") for e in errors)
-    # If the data was released, only a wrong end tag can leave the root element of a complete document open.
-    unbalanced = not reader.released or any(e.type_name == "ERR_TAG_NAME_MISMATCH" for e in errors)
+    # If the data was released, only a wrong end tag or a start tag with a mistake, such as <b k=1/>, can leave
+    # the root element of a complete document open.
+    unbalanced = not reader.released or any(e.type_name in _UNBALANCED for e in errors)
     if not stopped and unbalanced and _is_complete(root, errors, tags):
         return late, None
     complete: list[Any] = []
@@ -385,7 +744,7 @@ def _check_end(
         # Some elements can be complete, because the parser has held them back.
         open_elements = _last_branch(root) if stopped else _open_elements(root, tags)
         complete = [(event, elem) for event, elem in late if elem not in open_elements]
-    return complete, XMLBreakError(_break_message(root, errors, prolog, reader.released), root=root)
+    return complete, XMLBreakError(_break_message(root, errors, references, reader.released), root=root)
 
 
 def _checked_events(etree: Any, source: Any, kwargs: dict[str, Any]) -> Iterator[Any]:
@@ -394,9 +753,10 @@ def _checked_events(etree: Any, source: Any, kwargs: dict[str, Any]) -> Iterator
         with open(source, "rb") as f:
             yield from _checked_events(etree, f, kwargs)
         return
-    prolog = _PrologReader(source)
-    reader = _TailReader(prolog)
+    references = _ReferenceReader(_PrologReader(source))
+    reader = _TailReader(references)
     context = etree.iterparse(reader, **kwargs)
+    references.error_log = lambda: context.error_log
     reader.release = True
     item: Any = None
     late: list[Any] = []
@@ -413,8 +773,11 @@ def _checked_events(etree: Any, source: Any, kwargs: dict[str, Any]) -> Iterator
         if not reader.tail:
             raise
         raise XMLBreakError("no XML document element") from e
+    finally:
+        # Otherwise the parser and its source refer to each other, and only the garbage collector frees them.
+        references.error_log = list
 
-    complete, error = _check_end(context, reader, prolog, item, late)
+    complete, error = _check_end(context, reader, references, item, late)
     yield from complete
     if error is not None:
         raise error
