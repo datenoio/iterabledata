@@ -35,6 +35,7 @@ class TestOfficeConvertRoundTrips:
         assert _read(csv_out) == records
 
     def test_jsonl_xml_jsonl(self, tmp_path):
+        pytest.importorskip("lxml", reason="lxml is required for XML support")
         records = [{"a": 1, "b": "x"}, {"a": 2, "b": "y"}]
         jsonl_in = tmp_path / "in.jsonl"
         xml = tmp_path / "mid.xml"
