@@ -552,14 +552,25 @@ A file whose upload fails is counted in `failed_files`. If a conversion fails af
 
 Filename pattern for output files (e.g., `'{name}.parquet'`). Supports placeholders:
 - `` `{name}` `` - Full filename with extension (e.g., `data.csv.gz`)
-- `` `{stem}` `` - Filename without any extensions (e.g., `data`)
-- `` `{ext}` `` - All extensions as one string (e.g., `csv.gz`)
+- `` `{stem}` `` - Filename without the format and compression extensions (e.g., `data`)
+- `` `{ext}` `` - The format and compression extensions as one string (e.g., `csv.gz`)
 
 If `None`, uses `to_ext` or keeps original name.
 
+Other dots belong to the name, so that `report.v1.csv` and `report.v2.csv` get different outputs:
+
+| Source | `{stem}` | `{ext}` | Output with `to_ext='parquet'` |
+|---|---|---|---|
+| `data.csv` | `data` | `csv` | `data.parquet` |
+| `data.csv.gz` | `data` | `csv.gz` | `data.parquet` |
+| `report.v1.2.csv` | `report.v1.2` | `csv` | `report.v1.2.parquet` |
+| `traces.otlp.json` | `traces` | `otlp.json` | `traces.parquet` |
+
+The last extension is always removed, even if it is not a known format. Two kinds of extension are removed together with the one before them: a compression extension after a known format (`.csv.gz`), and a format extension that has two parts (`.otlp.json`, `.iati.xml`).
+
 #### `to_ext` (str, optional)
 
-Target file extension (e.g., `'parquet'`). Used if `pattern` is `None`. Extension replacement removes all existing extensions and adds the new one. Either `pattern` or `to_ext` must be specified.
+Target file extension (e.g., `'parquet'`). Used if `pattern` is `None`. Extension replacement removes the format and compression extensions, as for `{stem}`, and adds the new one. Either `pattern` or `to_ext` must be specified.
 
 Two sources that would be written to one output (`a.csv` and `a.jsonl` with `to_ext='parquet'`), or an output that is another source file, raise `ValueError` before anything is written. Use a pattern that keeps the names apart, such as `'{name}.parquet'`.
 

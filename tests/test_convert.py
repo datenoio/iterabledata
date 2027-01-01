@@ -1,3 +1,4 @@
+import json
 import os
 
 import pytest
@@ -514,8 +515,83 @@ class TestBulkConvert:
         output_dir2.mkdir()
         result2 = bulk_convert(str(input_dir / "*.csv.gz"), str(output_dir2), pattern="{stem}.parquet")
         assert result2.successful_files == 1
-        # stem should be "data.csv" (without .gz)
-        assert (output_dir2 / "data.csv.parquet").exists()
+        assert [f.name for f in output_dir2.iterdir()] == ["data.parquet"]
+
+    @pytest.mark.parametrize("naming", [{"to_ext": "jsonl"}, {"pattern": "{stem}.jsonl"}])
+    def test_bulk_convert_names_of_sources_with_several_dots(self, tmp_path, naming):
+        """Format and compression extensions are replaced; other dots keep the outputs apart"""
+        import gzip
+
+        input_dir = tmp_path / "input"
+        input_dir.mkdir()
+        output_dir = tmp_path / "output"
+        with gzip.open(input_dir / "one.csv.gz", "wt", encoding="utf-8") as f:
+            f.write("id,name\n1,one\n")
+        for name in ["two", "report.v1.2", "report.v1.3"]:
+            (input_dir / f"{name}.csv").write_text(f"id,name\n1,{name}\n")
+
+        result = bulk_convert(str(input_dir), str(output_dir), **naming)
+
+        assert result.successful_files == 4
+        names = {f.name: json.loads(f.read_text())["name"] for f in output_dir.iterdir()}
+        assert names == {
+            "one.jsonl": "one",
+            "two.jsonl": "two",
+            "report.v1.2.jsonl": "report.v1.2",
+            "report.v1.3.jsonl": "report.v1.3",
+        }
+
+    @pytest.mark.parametrize("naming", [{"to_ext": "jsonl"}, {"pattern": "{stem}.jsonl"}])
+    def test_bulk_convert_refuses_two_sources_with_one_output(self, tmp_path, naming):
+        """data.csv and data.csv.gz have the same stem, so one would overwrite the other"""
+        import gzip
+
+        input_dir = tmp_path / "input"
+        input_dir.mkdir()
+        output_dir = tmp_path / "output"
+        (input_dir / "data.csv").write_text("id,name\n1,plain\n")
+        with gzip.open(input_dir / "data.csv.gz", "wt", encoding="utf-8") as f:
+            f.write("id,name\n1,compressed\n")
+
+        with pytest.raises(ValueError, match="would both be written to"):
+            bulk_convert(str(input_dir), str(output_dir), **naming)
+        assert not output_dir.exists()
+
+        result = bulk_convert(str(input_dir), str(output_dir), pattern="{name}.jsonl")
+        assert result.successful_files == 2
+        assert sorted(f.name for f in output_dir.iterdir()) == ["data.csv.gz.jsonl", "data.csv.jsonl"]
+
+    def test_bulk_convert_refuses_to_overwrite_another_source(self, tmp_path):
+        """The output of data.csv is data.csv.gz, which is also a source"""
+        import gzip
+
+        (tmp_path / "data.csv").write_text("id,name\n1,plain\n")
+        with gzip.open(tmp_path / "data.csv.gz", "wt", encoding="utf-8") as f:
+            f.write("id,name\n1,compressed\n")
+
+        with pytest.raises(ValueError, match="would overwrite the source file"):
+            bulk_convert(str(tmp_path), str(tmp_path), pattern="{name}.gz")
+        with gzip.open(tmp_path / "data.csv.gz", "rt", encoding="utf-8") as f:
+            assert f.read() == "id,name\n1,compressed\n"
+        assert sorted(f.name for f in tmp_path.iterdir()) == ["data.csv", "data.csv.gz"]
+
+    def test_bulk_convert_does_not_empty_a_source_with_the_output_name(self, tmp_path):
+        """data.csv.gz with to_ext="csv.gz" in its own directory is its own output"""
+        import gzip
+
+        source = tmp_path / "data.csv.gz"
+        with gzip.open(source, "wt", encoding="utf-8") as f:
+            f.write("id,name\n1,one\n")
+        before = source.read_bytes()
+
+        result = bulk_convert(str(source), str(tmp_path), to_ext="csv.gz")
+        assert result.failed_files == 1
+        assert source.read_bytes() == before
+
+        result = bulk_convert(str(source), str(tmp_path), to_ext="csv.gz", atomic=True)
+        assert result.successful_files == 1
+        with gzip.open(source, "rt", encoding="utf-8") as f:
+            assert f.read().split() == ["id,name", "1,one"]
 
     def test_bulk_convert_aggregated_results(self, tmp_path):
         """Test bulk_convert returns aggregated results"""

@@ -132,6 +132,25 @@ class TestCloudDestination:
         }
         assert not os.path.exists("s3:")
 
+    def test_two_sources_with_one_output_are_rejected(self, cloud, tmp_path):
+        (tmp_path / "data.csv").write_text("a\nplain\n")
+        with gzip.open(tmp_path / "data.csv.gz", "wt") as f:
+            f.write("a\ncompressed\n")
+        with pytest.raises(ValueError, match="would both be written to 's3://bucket/dir/data.jsonl'"):
+            bulk_convert(str(tmp_path), "s3://bucket/dir", to_ext="jsonl")
+        assert cloud.objects == {}
+
+    def test_object_names_that_differ_in_case_are_kept_apart(self, cloud, tmp_path):
+        for directory, name in [("x", "A"), ("y", "a")]:
+            (tmp_path / directory).mkdir()
+            (tmp_path / directory / f"{name}.csv").write_text(f"a\n{name}\n")
+        result = bulk_convert(str(tmp_path / "*" / "*.csv"), "s3://bucket/dir", to_ext="jsonl")
+        assert result.successful_files == 2
+        assert {url: json_rows(data) for url, data in cloud.objects.items()} == {
+            "s3://bucket/dir/A.jsonl": [{"a": "A"}],
+            "s3://bucket/dir/a.jsonl": [{"a": "a"}],
+        }
+
     def test_storage_options_reach_the_backend(self, cloud, source):
         options = {"key": "test"}
         bulk_convert(source, "s3://bucket/dir", to_ext="jsonl", toiterableargs={"storage_options": options})
