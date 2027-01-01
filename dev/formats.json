@@ -4928,14 +4928,15 @@
       "zstd",
       "lz4"
     ],
-    "description": "Columnar binary format optimized for analytics and compression.",
+    "description": "Columnar binary format optimized for analytics and compression. A local directory or glob pattern of files is read as one source.",
     "doc_url": "docs/docs/formats/parquet.md",
     "example_args": null,
     "extra": "parquet",
     "flat": false,
     "id": "parquet",
     "limitations": [
-      "Requires pyarrow"
+      "Requires pyarrow",
+      "Directories and glob patterns can be read from local paths, not written"
     ],
     "maturity": "stable",
     "module": "iterable.datatypes.parquet",
