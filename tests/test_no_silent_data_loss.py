@@ -10,6 +10,7 @@ import pytest
 from iterable import open_iterable
 from iterable.codecs.gzipcodec import GZIPCodec
 from iterable.convert import bulk_convert, convert
+from iterable.convert.core import _check_output_collisions
 from iterable.datatypes.jsonl import JSONLinesIterable
 from iterable.exceptions import FormatParseError, WriteError
 from iterable.helpers.detect import is_flat
@@ -485,3 +486,13 @@ def test_same_url_as_source_and_destination_is_refused():
     with pytest.raises(ValueError, match="same file") as excinfo:
         convert("s3://bucket/a.jsonl", "s3://bucket/a.jsonl")
     assert "atomic" not in str(excinfo.value)
+
+
+def test_bulk_convert_rejects_colliding_outputs_in_the_cloud(tmp_path):
+    """Object names are case-sensitive, so only equal names collide."""
+    for folder, name in (("x", "c.csv"), ("y", "C.csv"), ("z", "c.csv")):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / name).write_text("a\n1\n")
+    with pytest.raises(ValueError, match="c.json"):
+        bulk_convert(str(tmp_path / "[xz]" / "*.csv"), "s3://bucket/dir", to_ext="json")
+    _check_output_collisions({"x/c.csv": "s3://bucket/dir/c.json", "y/C.csv": "s3://bucket/dir/C.json"})
