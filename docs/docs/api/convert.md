@@ -507,9 +507,13 @@ bulk_convert(
 
 Glob pattern (e.g., `'data/raw/*.csv.gz'`), directory path, or single file path. The function automatically discovers all matching files.
 
+**Local paths only**: a URL (`s3://`, `gs://`, `https://`, `postgresql://`, ...) raises `ValueError`. Download the files first. To read from a database URL, use `convert()`.
+
 #### `dest` (str, required)
 
 Output directory path where converted files will be written. The directory will be created if it doesn't exist.
+
+**Local directories only**: a URL (`s3://`, `gs://`, `az://`, and any other scheme) raises `ValueError` before any file is converted. Convert to a local directory and upload the files.
 
 #### `pattern` (str, optional)
 

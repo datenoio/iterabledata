@@ -373,6 +373,12 @@ def _is_flat_source(it_in: Any) -> bool:
         return False
 
 
+def _is_url(path: str) -> bool:
+    """Whether ``path`` is a URL (``s3://bucket/key``); a Windows path such as ``C://dir`` is not."""
+    scheme, separator, _ = str(path).partition("://")
+    return bool(separator) and len(scheme) > 1 and "/" not in scheme and "\\" not in scheme
+
+
 def _validate_convert_args(scan_limit: int | None, batch_size: int) -> None:
     """Validate user-facing convert() numeric arguments."""
     if scan_limit is not None and scan_limit < 0:
@@ -777,6 +783,29 @@ def convert(
     )
 
 
+def _reject_bulk_urls(source: str, dest: str) -> None:
+    """Refuse URLs in ``bulk_convert()``, which finds and names its files with local paths.
+
+    ``pathlib`` turns ``s3://bucket/dir`` into the local path ``s3:/bucket/dir``, so the files would be
+    written to, or read from, a local directory of that name. The message has only the scheme, because
+    a database URL can contain a password.
+
+    Raises:
+        ValueError: If ``source`` or ``dest`` is a URL
+    """
+    if _is_url(source):
+        raise ValueError(
+            "bulk_convert() needs a local path or glob pattern as 'source', got a URL "
+            f"('{str(source).partition('://')[0]}://...'). Download the files first; to read from a "
+            "database URL, use convert()."
+        )
+    if _is_url(dest):
+        raise ValueError(
+            "bulk_convert() needs a local directory as 'dest', got a URL "
+            f"('{str(dest).partition('://')[0]}://...'). Convert to a local directory and upload the files."
+        )
+
+
 def _discover_files(source: str) -> list[str]:
     """
     Discover files from source path (glob pattern, directory, or single file).
@@ -1087,8 +1116,10 @@ def bulk_convert(
     converts each file using the existing `convert()` function, and aggregates results.
 
     Args:
-        source: Glob pattern (e.g., 'data/raw/*.csv.gz'), directory path, or single file path
-        dest: Output directory path where converted files will be written
+        source: Glob pattern (e.g., 'data/raw/*.csv.gz'), directory path, or single file path.
+                Must be local; a URL raises ``ValueError``.
+        dest: Output directory path where converted files will be written. Must be local; a URL
+              raises ``ValueError`` before anything is written.
         pattern: Filename pattern for output files (e.g., '{name}.parquet').
                 Supports placeholders: {name} (full filename), {stem} (name without extension),
                 {ext} (extension). If None, uses to_ext or keeps original name.
@@ -1127,7 +1158,8 @@ def bulk_convert(
         BulkConversionResult: Object containing aggregated metrics and per-file results
 
     Raises:
-        ValueError: If both pattern and to_ext are None, or if dest is not a directory
+        ValueError: If both pattern and to_ext are None, if source or dest is a URL, or if dest
+                    is not a directory
         OSError: If output directory cannot be created
 
     Examples:
@@ -1157,6 +1189,7 @@ def bulk_convert(
     """
     if pattern is None and to_ext is None:
         raise ValueError("Either 'pattern' or 'to_ext' must be specified")
+    _reject_bulk_urls(source, dest)
 
     source_files = _discover_files(source)
     if not source_files:
