@@ -18,6 +18,8 @@ The GML implementation:
 - Supports GML 2.0 and 3.2 namespaces
 - Extracts geometry (Point, LineString, Polygon, MultiPoint, MultiLineString, MultiPolygon)
 - Extracts feature properties
+- Reads a property with nested elements as a nested dictionary, with its text, if any, in `#text`. The indentation
+  of the file has no effect
 - Converts to GeoJSON-like feature format
 - Uses `lxml` library for XML parsing
 

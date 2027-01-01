@@ -99,14 +99,12 @@ def _extract_feature_properties(elem, prefix_strip=True):
             continue
         if not prefix_strip:
             child_tag = prefixed_name(child)
-        text = element_text(child)
-        if text:
-            properties[child_tag] = text.strip()
-        elif child_elements(child):
-            # Nested structure
+        if child_elements(child):
+            # Nested structure. The white space of an indented file is not in it; other text is its "#text".
             properties[child_tag] = etree_to_dict(child, prefix_strip)
         else:
-            properties[child_tag] = None
+            text = element_text(child)
+            properties[child_tag] = text.strip() if text else None
     return properties
 
 

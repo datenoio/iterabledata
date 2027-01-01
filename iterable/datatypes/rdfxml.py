@@ -9,21 +9,49 @@ from ..helpers.xmltext import child_elements, element_text
 from ..types import Row
 from .xml import etree_to_dict
 
+_RDF = "{http://www.w3.org/1999/02/22-rdf-syntax-ns#}"
+_XML = "{http://www.w3.org/XML/1998/namespace}"
+
+
+def _attribute(elem, name, namespace):
+    """Value of an attribute, without a namespace or in the given one; None if there is none."""
+    value = elem.get(name)
+    return elem.get(namespace + name) if value is None else value
+
+
+def _triple_object(elem):
+    """Object of the triple for a property element, as the fields of the triple; None if it has no value."""
+    resource = _attribute(elem, "resource", _RDF)
+    if resource is not None:
+        return {"object": resource, "object_type": "uri"}
+
+    text = element_text(elem)
+    nested = bool(child_elements(elem))
+    if text and (text.strip() or not nested):
+        # White space before a nested element is the indentation of the file, not a literal.
+        fields = {"object": text.strip(), "object_type": "literal"}
+        datatype = _attribute(elem, "datatype", _RDF)
+        if datatype:
+            fields["object_datatype"] = datatype
+        language = _attribute(elem, "lang", _XML)
+        if language:
+            fields["object_language"] = language
+        return fields
+
+    if nested:
+        # Nested RDF structure
+        return {"object": f"_:bnode_{id(elem)}", "object_type": "bnode"}
+    return None
+
 
 def parse_rdf_description(elem, prefix_strip=True):
     """Parse RDF Description element into a triple-like structure"""
     result = {}
 
     # Get about/resource attribute (subject)
-    subject = None
-    if "about" in elem.attrib:
-        subject = elem.attrib["about"]
-    elif "{http://www.w3.org/1999/02/22-rdf-syntax-ns#}about" in elem.attrib:
-        subject = elem.attrib["{http://www.w3.org/1999/02/22-rdf-syntax-ns#}about"]
-    elif "resource" in elem.attrib:
-        subject = elem.attrib["resource"]
-    elif "{http://www.w3.org/1999/02/22-rdf-syntax-ns#}resource" in elem.attrib:
-        subject = elem.attrib["{http://www.w3.org/1999/02/22-rdf-syntax-ns#}resource"]
+    subject = _attribute(elem, "about", _RDF)
+    if subject is None:
+        subject = _attribute(elem, "resource", _RDF)
 
     if subject:
         result["subject"] = subject
@@ -36,52 +64,10 @@ def parse_rdf_description(elem, prefix_strip=True):
     # Parse properties (predicates and objects)
     triples = []
     for child in child_elements(elem):
-        text = element_text(child)
-        child.tag.rsplit("}", 1)[-1] if "}" in child.tag else child.tag
         predicate_uri = child.tag if not prefix_strip else child.tag.rsplit("}", 1)[-1]
-
-        # Get object
-        obj = None
-        obj_type = "literal"
-        obj_datatype = None
-        obj_language = None
-
-        if "resource" in child.attrib:
-            obj = child.attrib["resource"]
-            obj_type = "uri"
-        elif "{http://www.w3.org/1999/02/22-rdf-syntax-ns#}resource" in child.attrib:
-            obj = child.attrib["{http://www.w3.org/1999/02/22-rdf-syntax-ns#}resource"]
-            obj_type = "uri"
-        elif text:
-            obj = text.strip()
-            obj_type = "literal"
-            # Check for datatype
-            if "datatype" in child.attrib:
-                obj_datatype = child.attrib["datatype"]
-            elif "{http://www.w3.org/1999/02/22-rdf-syntax-ns#}datatype" in child.attrib:
-                obj_datatype = child.attrib["{http://www.w3.org/1999/02/22-rdf-syntax-ns#}datatype"]
-            # Check for language
-            if "lang" in child.attrib:
-                obj_language = child.attrib["lang"]
-            elif "{http://www.w3.org/XML/1998/namespace}lang" in child.attrib:
-                obj_language = child.attrib["{http://www.w3.org/XML/1998/namespace}lang"]
-        elif child_elements(child):
-            # Nested RDF structure
-            obj = f"_:bnode_{id(child)}"
-            obj_type = "bnode"
-
-        if obj is not None:
-            triple = {
-                "predicate": predicate_uri,
-                "predicate_type": "uri",
-                "object": obj,
-                "object_type": obj_type,
-            }
-            if obj_datatype:
-                triple["object_datatype"] = obj_datatype
-            if obj_language:
-                triple["object_language"] = obj_language
-            triples.append(triple)
+        fields = _triple_object(child)
+        if fields is not None:
+            triples.append({"predicate": predicate_uri, "predicate_type": "uri", **fields})
 
     result["triples"] = triples
     return result
