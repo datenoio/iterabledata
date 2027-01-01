@@ -235,6 +235,8 @@ class BaseFileIterable(BaseIterable):
     extra_fields: str = "raise"
     # True when the output columns are inferred from the first batch of records.
     infers_columns_from_first_batch = False
+    # Set by ``convert()`` when it makes the first batch longer than the batches that follow.
+    usual_batch_size: int | None = None
     # ``newline`` for text wrappers over codec streams; ``None`` is universal-newline mode.
     text_newline: str | None = None
     # Binary stream that ``open_iterable()`` opened itself (a cloud URL): ``close()`` closes it,

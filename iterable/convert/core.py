@@ -452,6 +452,20 @@ def _shape_row(row: dict[str, Any], keys: list[str], key_set: frozenset[str], po
     return row
 
 
+def _set_first_batch_size(it_out: Any, batch_size: int, scan_limit: int | None, on_write_error: str) -> int:
+    """Number of rows in the first batch for ``it_out``, which is told if later batches are shorter.
+
+    Writers that take their columns from the first batch get at least the rows of the schema scan.
+    With ``on_write_error="skip"`` a batch is what one bad value costs, so it stays as asked.
+    """
+    if on_write_error == "skip" or not getattr(it_out, "infers_columns_from_first_batch", False):
+        return batch_size
+    if scan_limit is None or scan_limit <= batch_size:
+        return batch_size
+    it_out.usual_batch_size = batch_size
+    return scan_limit or 0
+
+
 def _run_write_loop(
     it: Iterable[Any],
     it_out: Any,
@@ -922,11 +936,7 @@ def convert(
         it_out.extra_fields = extra_fields
         if "keys" not in toiterableargs:
             _use_standard_column_order(it_out, keys)
-        # Writers that take their columns from the first batch get at least the rows of the schema
-        # scan. With on_write_error="skip" a batch is what one bad value costs, so it stays as asked.
-        first_batch_size = batch_size
-        if on_write_error != "skip" and getattr(it_out, "infers_columns_from_first_batch", False):
-            first_batch_size = max(batch_size, scan_limit or 0)
+        first_batch_size = _set_first_batch_size(it_out, batch_size, scan_limit, on_write_error)
 
         logging.debug("Converting data")
         native_eligible = _check_native_eligibility(it_in, it_out, native_requested, is_flatten, strict_native)

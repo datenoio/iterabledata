@@ -1,10 +1,13 @@
 """Parquet writer: one Arrow conversion per batch, unchanged errors, row groups and values."""
 
+import json
+
 import pytest
 
 pyarrow = pytest.importorskip("pyarrow")
 pq = pytest.importorskip("pyarrow.parquet")
 
+from iterable.convert import convert  # noqa: E402
 from iterable.datatypes.parquet import ParquetIterable  # noqa: E402
 from iterable.exceptions import WriteError  # noqa: E402
 
@@ -55,6 +58,33 @@ def test_row_group_layout(tmp_path):
     metadata = pq.ParquetFile(path).metadata
     assert [metadata.row_group(i).num_rows for i in range(metadata.num_row_groups)] == [4, 4, 2]
     assert _read(path) == _rows(0, 10)
+
+
+@pytest.mark.parametrize(
+    "row_group_size, batch_size, expected",
+    [(20, 10, [20] * 125), (20, 50, [50] * 50), (300, 100, [300] * 8 + [100]), (2000, 500, [2000, 500])],
+)
+def test_convert_row_groups_do_not_depend_on_the_schema_scan(tmp_path, row_group_size, batch_size, expected):
+    """convert() makes the first batch longer to find the columns; that must not change the layout."""
+    rows = [{"id": n} for n in range(2500)]
+    rows[900]["late"] = "x"  # after the first batch, within the schema scan
+    source, path = tmp_path / "rows.jsonl", tmp_path / "rows.parquet"
+    source.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    convert(str(source), str(path), toiterableargs={"row_group_size": row_group_size}, batch_size=batch_size)
+    metadata = pq.ParquetFile(path).metadata
+    assert [metadata.row_group(i).num_rows for i in range(metadata.num_row_groups)] == expected
+    assert _read(path) == [{"id": n, "late": "x" if n == 900 else None} for n in range(2500)]
+
+
+def test_geoparquet_row_groups_and_metadata_of_convert(tmp_path):
+    rows = [{"id": n, "geometry": "POINT (1 2)"} for n in range(2500)]
+    source, path = tmp_path / "rows.jsonl", tmp_path / "rows.geoparquet"
+    source.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    convert(str(source), str(path), toiterableargs={"row_group_size": 400, "format": "geoparquet"}, batch_size=200)
+    metadata = pq.ParquetFile(path).metadata
+    assert [metadata.row_group(i).num_rows for i in range(metadata.num_row_groups)] == [400] * 6 + [100]
+    assert b"geo" in metadata.metadata
+    assert pq.read_table(path).num_rows == 2500
 
 
 def test_schema_mismatch_raises_at_the_offending_batch(tmp_path):

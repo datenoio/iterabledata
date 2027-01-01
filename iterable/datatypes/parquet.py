@@ -158,23 +158,34 @@ class ParquetIterable(BaseFileIterable):
     def _output_name(self) -> str | None:
         return getattr(self, "filename", None)
 
-    def _write_records(self, records: list[Row]) -> None:
-        """Write records to Parquet, aligning schema when appending to an existing file."""
-        if self.writer is None:
-            table = self._to_arrow(records)
-            self.writer = pyarrow.parquet.ParquetWriter(
-                self.fobj, table.schema, compression=self.compression, use_dictionary=False
-            )
-        else:
-            table = self._to_arrow(records, self.writer.schema)
-        self.writer.write_table(table)
+    def _first_table(self, records: list[Row]) -> pyarrow.Table:
+        """Convert the first records; the schema of the result is the schema of the file."""
+        return self._to_arrow(records)
+
+    def _start_writer(self) -> None:
+        """Create the writer with the columns of all buffered records, and write these records."""
+        # Take the rows first: a batch that cannot be converted must not fail the next one.
+        records, self.__buffer = self.__buffer, []
+        table = self._first_table(records)
+        self.writer = pyarrow.parquet.ParquetWriter(
+            self.fobj, table.schema, compression=self.compression, use_dictionary=False
+        )
+        # A first batch that is longer only to find the columns must not become one long row group.
+        size = self.usual_batch_size or len(records)
+        for start in range(0, max(table.num_rows, 1), size):
+            self._add_table(table.slice(start, size))
+
+    def _add_table(self, table: pyarrow.Table) -> None:
+        """Buffer to a bounded row group rather than one physical row group per call."""
+        self.__tables.append(table)
+        self.__buffered_rows += table.num_rows
+        if self.__buffered_rows >= self.row_group_size:
+            self.flush()
 
     def flush(self):
         """Flush all data"""
         if self.__buffer:
-            # Take the rows first: a batch that cannot be converted must not fail the next one.
-            records, self.__buffer = self.__buffer, []
-            self._write_records(records)
+            self._start_writer()
         writer = self.writer
         # Arrow tables are only buffered once the writer (and its schema) exists.
         if self.__tables and writer is not None:
@@ -315,7 +326,7 @@ class ParquetIterable(BaseFileIterable):
             # The schema is inferred from the first row group at the first flush.
             self.__buffer.extend(records)
             if len(self.__buffer) >= self.row_group_size:
-                self.flush()
+                self._start_writer()
             return
 
         # Convert against the established schema once: alignment errors surface at the
@@ -330,11 +341,7 @@ class ParquetIterable(BaseFileIterable):
                 filename=getattr(self, "filename", None),
                 error_code="SCHEMA_ALIGNMENT_FAILED",
             ) from exc
-        # Buffer to a bounded row group rather than one physical row group per call.
-        self.__tables.append(table)
-        self.__buffered_rows += table.num_rows
-        if self.__buffered_rows >= self.row_group_size:
-            self.flush()
+        self._add_table(table)
 
     def write_batch(self, records: list[Row]) -> None:
         """Native batch writer hook used by columnar conversion."""
@@ -361,7 +368,4 @@ class ParquetIterable(BaseFileIterable):
                     filename=getattr(self, "filename", None),
                     error_code="SCHEMA_ALIGNMENT_FAILED",
                 ) from exc
-        self.__tables.append(table)
-        self.__buffered_rows += table.num_rows
-        if self.__buffered_rows >= self.row_group_size:
-            self.flush()
+        self._add_table(table)

@@ -1533,6 +1533,15 @@ Contributions are welcome! Please feel free to submit pull requests or open issu
 
 See [CHANGELOG.md](CHANGELOG.md) for detailed version history.
 
+### Version 1.3.0 (2027-01-01)
+
+- **No silent data loss**: fields that are missing from the first record are kept (Parquet, Arrow, ORC, Delta, Avro, SQLite and others); files of more than one batch are valid (GeoJSON, TOML, HOCON, iCalendar, RDF/XML, SQL dumps); text formats raise `WriteError` for records that they cannot hold
+- **Atomic writes**: `atomic=True` in `convert()` and `pipeline()` keeps the old file after a failure, and works for compressed files and for formats stored as a directory (Delta, Lance, Zarr, Paimon)
+- **Cloud URLs**: text formats and compressed files are read and written through `s3://`, `gs://` and `az://`; `bulk_convert()` can write there; a failed upload raises an error
+- **Archives and codecs**: `.zip` files can be written and `.7z` files read, with a `member` option for archives with several files; XLSX and ODS work with compression codecs
+- **Parsing**: CEF extension fields, escapes in N-Triples, N-Quads and InfluxDB Line Protocol, every top-level item of CBOR, UBJSON and EDN, Lance datasets under the path you give
+- **Changed**: conversions that wrote empty or broken records now fail with `WriteError`; values read from existing CEF, N-Triples, N-Quads and Line Protocol files can differ; `bulk_convert()` names the output of `data.csv.gz` `data.parquet` instead of `data.csv.parquet`; `open_iterable()` rejects mode `"a"`
+
 ### Version 1.2.0 (2026-11-08)
 
 - **Encodings**: compressed CSV files get their encoding from the decompressed bytes; Mac and DOS code page guesses map to the Windows code page; PC-Axis files use their `CODEPAGE`/`CHARSET`; Shapefile DBFs use `.cpg`, `.cst` or the DBF language driver
