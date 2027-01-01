@@ -507,13 +507,24 @@ bulk_convert(
 
 Glob pattern (e.g., `'data/raw/*.csv.gz'`), directory path, or single file path. The function automatically discovers all matching files.
 
-**Local paths only**: a URL (`s3://`, `gs://`, `https://`, `postgresql://`, ...) raises `ValueError`. Download the files first. To read from a database URL, use `convert()`.
+**Local paths only**: a URL (`s3://`, `gs://`, `https://`, `postgresql://`, ...) raises `ValueError`. Use `convert()` for a single cloud or database URL, or download the files first.
 
 #### `dest` (str, required)
 
-Output directory path where converted files will be written. The directory will be created if it doesn't exist.
+Output directory path or [cloud storage URL](cloud-storage.md) where converted files will be written. A local directory will be created if it doesn't exist.
 
-**Local directories only**: a URL (`s3://`, `gs://`, `az://`, and any other scheme) raises `ValueError` before any file is converted. Convert to a local directory and upload the files.
+**Cloud storage**: with `dest='s3://bucket/dir'`, `data.csv` is uploaded to `s3://bucket/dir/data.parquet`. The schemes are `s3://`, `s3a://`, `gs://`, `gcs://`, `az://`, `abfs://` and `abfss://`; any other URL raises `ValueError` before any file is converted. Pass credentials in `toiterableargs`:
+
+```python
+result = bulk_convert(
+    'data/*.csv',
+    's3://bucket/dir',
+    to_ext='parquet',
+    toiterableargs={'storage_options': {'key': '...', 'secret': '...'}}
+)
+```
+
+A file whose upload fails is counted in `failed_files`. If a conversion fails after it has started to write, the object can hold the rows written up to that point. Formats that need a local path, such as Delta, Zarr and SQLite, cannot be written to a cloud URL; these files are counted in `failed_files` too.
 
 #### `pattern` (str, optional)
 
@@ -530,7 +541,7 @@ Target file extension (e.g., `'parquet'`). Used if `pattern` is `None`. Extensio
 
 #### `atomic` (bool, optional)
 
-If `True`, each file conversion uses atomic writes (writes to temporary file, then atomically renames). Default: `False`.
+If `True`, each file conversion uses atomic writes (writes to temporary file, then atomically renames). Needs a local `dest`; with a URL it raises `ValueError` before any file is converted. Default: `False`.
 
 #### `parallel` (bool, optional)
 

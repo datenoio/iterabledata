@@ -4,41 +4,74 @@
 to that local directory while the call reported success. No test needs network access.
 """
 
+import gzip
+import io
+import json
 import os
 from pathlib import Path
 
 import pytest
 
-from iterable.convert import bulk_convert
-from iterable.convert.core import _is_url
+from iterable.convert import bulk_convert, convert
+from iterable.convert.core import _generate_output_filename, _is_url
+from iterable.exceptions import WriteError
 
-URLS = [
+CLOUD_URLS = [
     "s3://bucket/dir",
-    "s3a://bucket/dir/",
+    "s3a://bucket/dir",
     "gs://bucket/dir",
     "gcs://bucket",
     "az://container/dir",
     "abfs://container/dir",
     "abfss://container/dir",
+]
+OTHER_URLS = [
     "S3://bucket/dir",
     "memory://store/dir",
     "file:///data/dir",
     "https://example.com/dir",
     "simplecache::s3://bucket/dir",
 ]
+ROWS = [{"a": "1", "b": "x"}, {"a": "2", "b": "y"}]
+
+
+def json_rows(data):
+    return [json.loads(line) for line in data.splitlines()]
+
+
+class CloudStore:
+    """Stands in for ``_open_cloud_stream``; as on S3, an object exists once its stream is closed."""
+
+    def __init__(self):
+        self.opened = []
+        self.options = []
+        self.objects = {}
+        self.broken = set()
+
+    def open(self, url, mode, storage_options):
+        assert mode == "w"
+        self.opened.append(url)
+        self.options.append(storage_options)
+        store = self
+
+        class Upload(io.BytesIO):
+            def close(self):
+                if self.closed:
+                    return
+                data = self.getvalue()
+                super().close()
+                if url in store.broken:
+                    raise OSError("upload failed")
+                store.objects[url] = data
+
+        return Upload()
 
 
 @pytest.fixture
-def opened(monkeypatch):
-    """Cloud URLs that were opened; opening one fails instead of reaching the network."""
-    urls = []
-
-    def open_cloud_stream(url, mode, storage_options):
-        urls.append(url)
-        raise AssertionError(f"{url} was opened")
-
-    monkeypatch.setattr("iterable.helpers.open_iterable._open_cloud_stream", open_cloud_stream)
-    return urls
+def cloud(monkeypatch):
+    store = CloudStore()
+    monkeypatch.setattr("iterable.helpers.open_iterable._open_cloud_stream", store.open)
+    return store
 
 
 @pytest.fixture
@@ -49,7 +82,7 @@ def source(tmp_path, monkeypatch):
     return "one.csv"
 
 
-@pytest.mark.parametrize("url", URLS)
+@pytest.mark.parametrize("url", CLOUD_URLS + OTHER_URLS)
 def test_is_url(url):
     assert _is_url(url)
 
@@ -61,42 +94,120 @@ def test_local_path_is_not_url(path):
     assert not _is_url(path)
 
 
-class TestDestination:
-    @pytest.mark.parametrize("url", URLS)
-    def test_url_is_rejected_before_anything_is_written(self, opened, source, url):
-        with pytest.raises(ValueError, match="needs a local directory as 'dest'") as error:
-            bulk_convert(source, url, to_ext="jsonl")
-        assert url.split("://")[0] in str(error.value)
-        assert opened == []
+@pytest.mark.parametrize(
+    ("dest", "expected"),
+    [
+        ("s3://bucket", "s3://bucket/one.jsonl"),
+        ("s3://bucket/", "s3://bucket/one.jsonl"),
+        ("s3://bucket/dir", "s3://bucket/dir/one.jsonl"),
+        ("s3://bucket/dir/", "s3://bucket/dir/one.jsonl"),
+        ("out", os.path.join("out", "one.jsonl")),
+    ],
+)
+def test_output_name(dest, expected):
+    assert _generate_output_filename("in/one.csv", dest, to_ext="jsonl") == expected
+    assert _generate_output_filename("in/one.csv", dest, pattern="{stem}.jsonl") == expected
+    assert _generate_output_filename("in/one.jsonl", dest) == expected
+
+
+class TestCloudDestination:
+    @pytest.mark.parametrize("url", CLOUD_URLS)
+    def test_file_is_uploaded(self, cloud, source, url):
+        result = bulk_convert(source, url, to_ext="jsonl")
+        assert (result.successful_files, result.failed_files, result.total_rows_out) == (1, 0, 2)
+        assert result.file_results[0].dest_file == f"{url}/one.jsonl"
+        assert {name: json_rows(data) for name, data in cloud.objects.items()} == {f"{url}/one.jsonl": ROWS}
         # The files went to a local directory named after the URL, such as "s3:/bucket/dir".
         assert os.listdir() == [source]
 
-    @pytest.mark.parametrize("options", [{"to_ext": "parquet"}, {"pattern": "{stem}.jsonl.gz"}])
     @pytest.mark.parametrize("parallel", [False, True])
-    def test_url_is_rejected_in_every_mode(self, opened, source, options, parallel):
-        with pytest.raises(ValueError, match="needs a local directory as 'dest'"):
-            bulk_convert("*.csv", "s3://bucket/dir", parallel=parallel, **options)
-        assert opened == []
+    def test_several_files(self, cloud, source, parallel):
+        names = [f"file{i}" for i in range(6)]
+        for name in names:
+            Path(f"{name}.csv").write_text(f"a\n{name}\n", encoding="utf-8")
+        result = bulk_convert("file*.csv", "s3://bucket/dir/", pattern="{stem}.jsonl.gz", parallel=parallel)
+        assert (result.successful_files, result.total_rows_out) == (6, 6)
+        assert {url: json_rows(gzip.decompress(data)) for url, data in cloud.objects.items()} == {
+            f"s3://bucket/dir/{name}.jsonl.gz": [{"a": name}] for name in names
+        }
+        assert not os.path.exists("s3:")
+
+    def test_storage_options_reach_the_backend(self, cloud, source):
+        options = {"key": "test"}
+        bulk_convert(source, "s3://bucket/dir", to_ext="jsonl", toiterableargs={"storage_options": options})
+        assert cloud.options == [options]
+
+    @pytest.mark.parametrize("parallel", [False, True])
+    def test_failed_upload_is_a_failed_file(self, cloud, source, parallel):
+        Path("two.csv").write_text("a,b\n1,x\n2,y\n", encoding="utf-8")
+        cloud.broken.add("s3://bucket/dir/one.jsonl")
+        result = bulk_convert("*.csv", "s3://bucket/dir", to_ext="jsonl", parallel=parallel)
+        assert (result.successful_files, result.failed_files, result.total_rows_out) == (1, 1, 2)
+        assert [str(error) for error in result.errors] == ["Failed to finish the output: upload failed"]
+        assert list(cloud.objects) == ["s3://bucket/dir/two.jsonl"]
+
+    def test_convert_raises_when_the_upload_fails(self, cloud, source):
+        cloud.broken.add("s3://bucket/one.jsonl")
+        with pytest.raises(WriteError, match="upload failed"):
+            convert(source, "s3://bucket/one.jsonl")
+
+    def test_format_that_needs_a_local_file_is_a_failed_file(self, cloud, source):
+        pytest.importorskip("zarr")
+        result = bulk_convert(source, "s3://bucket/dir", to_ext="zarr")
+        assert (result.successful_files, result.failed_files) == (0, 1)
+        assert cloud.opened == []
+        assert os.listdir() == [source]
+
+    def test_no_matching_file(self, cloud, source):
+        assert bulk_convert("*.missing", "s3://bucket/dir", to_ext="jsonl").total_files == 0
+        assert cloud.opened == []
+
+    @pytest.mark.skipif(os.name == "nt", reason="a Windows file name cannot contain ':'")
+    def test_files_left_by_earlier_versions_can_be_uploaded(self, cloud, source):
+        """From the local directory ``s3:/bucket/dir`` to the URL that it was meant to be."""
+        Path("s3:/bucket/dir").mkdir(parents=True)
+        Path("s3:/bucket/dir/one.jsonl").write_text("\n".join(map(json.dumps, ROWS)), encoding="utf-8")
+        result = bulk_convert("s3:/bucket/dir", "s3://bucket/dir", pattern="{name}")
+        assert (result.successful_files, result.total_rows_out) == (1, 2)
+        assert json_rows(cloud.objects["s3://bucket/dir/one.jsonl"]) == ROWS
+
+
+class TestRejectedDestination:
+    @pytest.mark.parametrize("url", OTHER_URLS)
+    def test_other_scheme_is_rejected_before_anything_is_written(self, cloud, source, url):
+        with pytest.raises(ValueError, match="needs a local directory or a cloud storage URL as 'dest'") as error:
+            bulk_convert(source, url, to_ext="jsonl")
+        assert url.split("://")[0] in str(error.value)
+        assert cloud.opened == []
+        assert os.listdir() == [source]
+
+    @pytest.mark.parametrize("parallel", [False, True])
+    def test_atomic_is_rejected(self, cloud, source, parallel):
+        with pytest.raises(ValueError, match="atomic=True needs a local destination"):
+            bulk_convert(source, "s3://bucket/dir", to_ext="jsonl", atomic=True, parallel=parallel)
+        assert cloud.opened == []
         assert os.listdir() == [source]
 
     def test_url_is_rejected_when_no_file_matches(self, source):
-        with pytest.raises(ValueError, match="needs a local directory as 'dest'"):
-            bulk_convert("*.missing", "s3://bucket/dir", to_ext="jsonl")
+        with pytest.raises(ValueError, match="cloud storage URL as 'dest'"):
+            bulk_convert("*.missing", "memory://store/dir", to_ext="jsonl")
 
-    @pytest.mark.parametrize("as_path", [str, Path])
-    def test_local_directory_is_created(self, source, as_path):
-        result = bulk_convert(source, as_path("new/out"), to_ext="jsonl")
-        assert (result.successful_files, result.total_rows_out) == (1, 2)
-        assert os.listdir("new/out") == ["one.jsonl"]
+
+@pytest.mark.parametrize("atomic", [False, True])
+@pytest.mark.parametrize("as_path", [str, Path])
+def test_local_directory_is_created(source, as_path, atomic):
+    result = bulk_convert(source, as_path("new/out"), to_ext="jsonl", atomic=atomic)
+    assert (result.successful_files, result.total_rows_out) == (1, 2)
+    assert os.listdir("new/out") == ["one.jsonl"]
 
 
 class TestSource:
-    @pytest.mark.parametrize("url", [*URLS, "s3://bucket/*.csv", "s3://bucket/one.csv"])
-    def test_url_is_rejected(self, opened, source, url):
+    @pytest.mark.parametrize("url", [*CLOUD_URLS, *OTHER_URLS, "s3://bucket/*.csv", "s3://bucket/one.csv"])
+    def test_url_is_rejected(self, cloud, source, url):
         """It matched no local file: an empty result and a warning in the log."""
         with pytest.raises(ValueError, match="needs a local path or glob pattern as 'source'"):
             bulk_convert(url, "out", to_ext="jsonl")
-        assert opened == []
+        assert cloud.opened == []
         assert os.listdir() == [source]
 
     @pytest.mark.skipif(os.name == "nt", reason="a Windows file name cannot contain ':'")
