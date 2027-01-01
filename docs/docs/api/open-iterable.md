@@ -41,6 +41,7 @@ Path to the file, a cloud URI, or a file-like object (treated as `stream`). Opti
 
 **Supported path types:**
 - **Local files**: Standard file paths (e.g., `data.csv`, `/path/to/file.jsonl`)
+- **Parquet directories and patterns**: `sales/` or `sales/**/*.parquet` is read as one source, see [Parquet](/formats/parquet#directories-and-partitioned-datasets)
 - **Cloud storage URIs**: Direct access to cloud object storage
   - Amazon S3: `s3://bucket/path/file.csv`, `s3a://bucket/path/file.csv`
   - Google Cloud Storage: `gs://bucket/path/file.csv`, `gcs://bucket/path/file.csv`

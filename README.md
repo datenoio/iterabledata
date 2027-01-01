@@ -67,7 +67,7 @@ This library simplifies data processing and conversion between formats while pre
 
 ### Columnar & Analytics Formats
 
-- **Parquet** - Apache Parquet columnar format
+- **Parquet** - Apache Parquet columnar format, including directories with Hive partitions
 - **ORC** - Optimized Row Columnar format
 - **Arrow/Feather** - Apache Arrow columnar format
 - **GeoParquet** - GeoParquet metadata-aware Parquet profile with geometry/CRS preservation
@@ -514,6 +514,11 @@ with open_iterable("data.jsonl") as source:
         print(row)
 
 with open_iterable("data.parquet") as source:
+    for row in source:
+        print(row)
+
+# A directory of Parquet files or a glob pattern is one source; year=2024/ becomes a column
+with open_iterable("sales/") as source:
     for row in source:
         print(row)
 
