@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import os
 import warnings
 from collections.abc import Callable
@@ -169,6 +170,59 @@ def _maybe_open_database_engine(engine: str, filename: str | None, iterableargs:
     return None
 
 
+class _CloudWriter(io.BufferedIOBase):
+    """Binary write stream for a cloud object that is not created until ``open()``.
+
+    fsspec creates the object when its stream is closed, also when nothing was written. A format
+    that refuses a stream, or fails for another reason, would therefore leave an empty object or
+    replace an existing one. What is written before ``open()`` (a header, for example) is kept in
+    memory; if ``open()`` is never called, nothing is created.
+    """
+
+    def __init__(self, open_stream: Callable[[], Any]) -> None:
+        self._open_stream = open_stream
+        self._stream: Any = None
+        self._pending = bytearray()
+        self._position = 0
+
+    def open(self) -> None:
+        """Open the cloud stream and write what was collected so far."""
+        self._stream = self._open_stream()
+        if self._pending:
+            self._stream.write(bytes(self._pending))
+            self._pending.clear()
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, data: Any, /) -> int:
+        if self.closed:
+            raise ValueError("I/O operation on closed file")
+        size = memoryview(data).nbytes
+        if self._stream is None:
+            self._pending += data
+        else:
+            self._stream.write(data)
+        self._position += size
+        return size
+
+    def tell(self) -> int:
+        return self._position
+
+    def flush(self) -> None:
+        if self._stream is not None and not self._stream.closed:
+            self._stream.flush()
+
+    def close(self) -> None:
+        if self.closed:
+            return
+        try:
+            if self._stream is not None:
+                self._stream.close()
+        finally:
+            super().close()
+
+
 def _open_cloud_stream(filename: str, mode: str, storage_options: dict[str, Any]) -> Any:
     """Open a file-like stream for a cloud storage URI via fsspec."""
     try:
@@ -190,7 +244,8 @@ def _open_cloud_stream(filename: str, mode: str, storage_options: dict[str, Any]
         handle = fsspec.open(filename, mode=fsspec_mode, **storage_options)
         return handle.open()
     except Exception as e:
-        if "NoCredentialsError" in str(type(e).__name__) or "credentials" in str(e).lower():
+        missing = isinstance(e, FileNotFoundError)
+        if not missing and ("NoCredentialsError" in str(type(e).__name__) or "credentials" in str(e).lower()):
             raise ReadError(
                 f"Authentication failed for cloud storage URI '{filename}'. "
                 f"Please configure credentials via environment variables or storage_options. "
@@ -198,7 +253,7 @@ def _open_cloud_stream(filename: str, mode: str, storage_options: dict[str, Any]
                 filename=filename,
                 error_code="CLOUD_AUTH_FAILED",
             ) from e
-        if "NoSuchKey" in str(type(e).__name__) or "not found" in str(e).lower():
+        if missing or "NoSuchKey" in str(type(e).__name__) or "not found" in str(e).lower():
             raise FileNotFoundError(
                 f"File not found in cloud storage: '{filename}'. "
                 f"Please check that the file exists and the path is correct."
@@ -282,11 +337,13 @@ def _apply_explicit_format(result: FileTypeResult, iterableargs: IterableArgs) -
         result["detection_method"] = "explicit"
 
 
-def _disambiguate_extension(result: FileTypeResult, filename: str, debug_enabled: bool) -> FileTypeResult:
+def _disambiguate_extension(
+    result: FileTypeResult, filename: str, is_cloud_uri: bool, cloud_stream: Any, debug_enabled: bool
+) -> FileTypeResult:
     """For a shared extension (e.g. .vcf), let content pick the concrete format."""
     if not _extension_is_ambiguous(filename):
         return result
-    refined = _content_detect(filename, is_cloud_uri=False, cloud_stream=None, debug=debug_enabled)
+    refined = _content_detect(filename, is_cloud_uri=is_cloud_uri, cloud_stream=cloud_stream, debug=debug_enabled)
     if refined is not None and refined.get("success"):
         return refined
     return result
@@ -303,14 +360,14 @@ def _refine_detection_with_content(
     debug_enabled: bool,
 ) -> FileTypeResult:
     """Refine an extension-based detection by inspecting file content."""
-    readable_local = normalized_mode == "r" and not file_missing and not is_cloud_uri
+    readable = normalized_mode == "r" and not file_missing
 
     if result["success"]:
-        if readable_local:
-            return _disambiguate_extension(result, filename, debug_enabled)
+        if readable:
+            return _disambiguate_extension(result, filename, is_cloud_uri, cloud_stream, debug_enabled)
         return result
 
-    if normalized_mode == "r" and not file_missing:
+    if readable:
         if debug_enabled:
             format_detection_logger.debug("Filename detection failed, attempting content-based detection")
         refined = _content_detect(filename, is_cloud_uri=is_cloud_uri, cloud_stream=cloud_stream, debug=debug_enabled)
@@ -414,17 +471,19 @@ def _build_source(
     mode: str,
     iterableargs: IterableArgs,
     codecargs: CodecArgs,
+    detected_filetype: str | None,
 ) -> BaseIterable:
     """Construct the concrete iterable for the resolved format/codec/engine."""
     codec_cls = result["codec"]
     if is_cloud_uri and cloud_stream is not None:
-        if codec_cls is not None and engine != "duckdb":
+        # The iterable closes this stream; it does not close streams that the caller opened.
+        iterableargs = {**iterableargs, "_owned_stream": cloud_stream}
+        if codec_cls is not None:
             codec = codec_cls(filename=filename, fileobj=cloud_stream, mode=mode, options=codecargs)
             return _instantiate_datatype(datatype_cls, codec=codec, mode=normalized_mode, options=iterableargs)
-        if engine == "duckdb":
-            raise ValueError(
-                "DuckDB engine does not support cloud storage URIs. Use engine='internal' for cloud storage files."
-            )
+        if detected_filetype:
+            # Formats that depend on the file name (``.tsv``) do not get it together with a stream.
+            iterableargs.setdefault("format", detected_filetype)
         return _instantiate_datatype(datatype_cls, stream=cloud_stream, mode=normalized_mode, options=iterableargs)
     if codec_cls is not None and engine != "duckdb":
         codec = codec_cls(filename=filename, mode=mode, options=codecargs)
@@ -472,6 +531,7 @@ def _instantiate_source(
             mode=mode,
             iterableargs=iterableargs,
             codecargs=codecargs,
+            detected_filetype=detected_filetype,
         )
     except FileNotFoundError as e:
         raise FileNotFoundError(
@@ -554,34 +614,51 @@ def _open_file_iterable(
         codecargs = {}
 
     is_cloud_uri = _is_cloud_storage_uri(filename)
-    cloud_stream = None
-    if is_cloud_uri:
-        cloud_stream = _open_cloud_stream(filename, mode, iterableargs.get("storage_options", {}))
+    if is_cloud_uri and engine == "duckdb":
+        raise ValueError(
+            "DuckDB engine does not support cloud storage URIs. Use engine='internal' for cloud storage files."
+        )
+    storage_options = iterableargs.get("storage_options", {})
+    cloud_stream: Any = None
+    if is_cloud_uri and normalized_mode == "r":
+        cloud_stream = _open_cloud_stream(filename, mode, storage_options)
+    elif is_cloud_uri:
+        cloud_stream = _CloudWriter(lambda: _open_cloud_stream(filename, mode, storage_options))
 
     file_missing = normalized_mode == "r" and not is_cloud_uri and not os.path.exists(filename)
 
-    result = _detect_source_format(
-        filename,
-        normalized_mode=normalized_mode,
-        is_cloud_uri=is_cloud_uri,
-        cloud_stream=cloud_stream,
-        file_missing=file_missing,
-        iterableargs=iterableargs,
-        debug=debug,
-    )
-
-    return _finalize_source(
-        result,
-        filename=filename,
-        mode=mode,
-        engine=engine,
-        normalized_mode=normalized_mode,
-        is_cloud_uri=is_cloud_uri,
-        cloud_stream=cloud_stream,
-        iterableargs=iterableargs,
-        codecargs=codecargs,
-        debug=debug,
-    )
+    try:
+        result = _detect_source_format(
+            filename,
+            normalized_mode=normalized_mode,
+            is_cloud_uri=is_cloud_uri,
+            cloud_stream=cloud_stream,
+            file_missing=file_missing,
+            iterableargs=iterableargs,
+            debug=debug,
+        )
+        iterable = _finalize_source(
+            result,
+            filename=filename,
+            mode=mode,
+            engine=engine,
+            normalized_mode=normalized_mode,
+            is_cloud_uri=is_cloud_uri,
+            cloud_stream=cloud_stream,
+            iterableargs=iterableargs,
+            codecargs=codecargs,
+            debug=debug,
+        )
+        if isinstance(cloud_stream, _CloudWriter):
+            # The format accepted the stream: errors of the storage are raised here, not at the
+            # first write.
+            cloud_stream.open()
+    except BaseException:
+        if cloud_stream is not None:
+            # Releases a stream opened for reading; a writer that was not opened creates nothing.
+            cloud_stream.close()
+        raise
+    return iterable
 
 
 def _finalize_source(
