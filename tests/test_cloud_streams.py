@@ -28,9 +28,11 @@ REQUIRES = {
     ".lzo": "lzo",
     ".snappy": "snappy",
     ".zst": "zstandard",
+    ".ods": "odf",
     ".parquet": "pyarrow",
     ".toml": "tomli_w",
     ".vcf": "vobject",
+    ".xlsx": "openpyxl",
     ".yaml": "yaml",
 }
 
@@ -272,7 +274,7 @@ class TestWrite:
         assert store.all_closed()
 
     @pytest.mark.parametrize("codec", ["br", "bz2", "gz", "lz4", "lzo", "snappy", "xz", "zst"])
-    @pytest.mark.parametrize("ext", ["csv", "jsonl"])
+    @pytest.mark.parametrize("ext", ["csv", "jsonl", "ods", "xlsx"])
     def test_compressed(self, store, ext, codec):
         url = f"s3://b/x.{ext}.{codec}"
         require_for(url)

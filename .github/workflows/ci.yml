@@ -301,6 +301,13 @@ jobs:
               tests/test_json_value_encoding.py tests/test_gzip_backend.py
               tests/test_convert_codec_args.py tests/test_csv_native_batches.py
             cov: "*/helpers/jsonbackend.py,*/datatypes/jsonl.py,*/datatypes/json.py,*/codecs/gzipcodec.py"
+          - family: spreadsheet
+            extras: "excel,ods"
+            tests: >-
+              tests/test_spreadsheet_codecs.py tests/test_xlsx.py tests/test_xlsx_write.py
+              tests/test_ods.py tests/test_ods_write.py tests/test_office_convert_roundtrip.py
+              tests/test_cloud_streams.py
+            cov: "*/datatypes/xlsx.py,*/datatypes/ods.py,*/helpers/sheets.py"
     name: optional-${{ matrix.family }}
     steps:
       - uses: actions/checkout@v4

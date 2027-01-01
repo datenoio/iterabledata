@@ -92,6 +92,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Snappy and LZO: closing a codec opened for writing works.** `SnappyCodec` and `LZOCodec` raised
   `ValueError: flush of closed file` from `close()` although the file was complete, and the same kind
   of error hid a real one, such as a full disk. The file is now closed after a failure too.
+- **XLSX and ODS work with compression codecs.** Writing `.xlsx.gz`, `.ods.zst` and the like raised
+  `AttributeError: 'NoneType' object has no attribute 'write'`, and reading them failed as well. The
+  uncompressed document is held in memory in both directions.
 - **`convert()` refuses to write to its own source** (`ValueError`) unless `atomic=True`; the source was
   emptied before it was read. `bulk_convert()` refuses outputs that would overwrite each other or
   another source, before anything is written.

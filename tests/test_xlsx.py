@@ -191,7 +191,7 @@ class TestXLSX:
                 if item.filename.startswith("xl/worksheets/sheet") and b"Entity" in data:
                     text = data.decode()
                     text, count = re.subn(
-                        r'<dimension ref="[^"]*"/>',
+                        r'<dimension ref="[^"]*"\s*/>',
                         '<dimension ref="A1"/>',
                         text,
                         count=1,
