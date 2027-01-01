@@ -76,7 +76,7 @@ The following optional dependencies do not have type stubs available and are con
 - **deltalake**: Delta Lake format support
 - **pyiceberg**: Apache Iceberg format support
 - **hudi**: Apache Hudi format support (`iterabledata[lakehouse]`)
-- **lance**: Lance format support
+- **pylance**: Lance format support (`iterabledata[lakehouse]`)
 - **rdflib**: RDF format support
 - **vobject**: VCF/iCal format support
 - **icalendar**: iCal format support

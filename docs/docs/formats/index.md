@@ -74,7 +74,7 @@ Iterable Data supports a wide variety of data formats, from common formats like 
 | [JSON Lines](/formats/jsonl) | `.jsonl`, `.ndjson` | Text | No | ✅ | ✅ | - | [Details](/formats/jsonl) |
 | [Apache Kafka](/formats/kafka) | - | Binary | No | ✅ | ✅ | - (on-disk dump, not a broker client) | [Details](/formats/kafka) |
 | [KML](/formats/kml) | `.kml` | Text | No | ✅ | ✅ | `lxml` | [Details](/formats/kml) |
-| [Lance](/formats/lance) | `.lance` | Binary | Yes | ✅ | ✅ | `lance` | [Details](/formats/lance) |
+| [Lance](/formats/lance) | `.lance` | Binary | Yes | ✅ | ✅ | `pylance` (`[lakehouse]`) | [Details](/formats/lance) |
 | [LDIF](/formats/ldif) | `.ldif` | Text | No | ✅ | ✅ | `ldif3` (`[ldif]`) | [Details](/formats/ldif) |
 | [MBOX](/formats/mbox) | `.mbox` | Text | No | ✅ | ✅ | - | [Details](/formats/mbox) |
 | [MessagePack](/formats/msgpack) | `.msgpack`, `.mp` | Binary | No | ✅ | ✅ | `msgpack` | [Details](/formats/msgpack) |
