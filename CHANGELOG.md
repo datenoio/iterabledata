@@ -46,6 +46,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     a URL as `dest` with `atomic=True`, and for a URL as `source`. The last one returned an empty
     result with only a warning in the log, or read the files that an earlier call had left in
     `./s3:/bucket`.
+- **Lance: the dataset path is the path you give.** The `.lance` suffix was dropped, so
+  `convert("s.jsonl", "a.lance")` wrote a directory named `a`, `open_iterable("a.lance")` then
+  raised `FileNotFoundError`, and datasets written by the Lance library could not be opened.
+  Reading `a.lance` still finds a dataset that earlier versions wrote as `a` when `a.lance` does
+  not exist. Writing does not: rename `a` to `a.lance` before appending to it.
 - **Cloud URLs (`s3://`, `gs://`, `az://`, ...): text formats, compression and closing.**
   - Text formats are read and written as text. Before, CSV, JSON Lines and most other text formats
     could not be written, and reading raised an error (CSV) or returned no records (`.xyz`,
