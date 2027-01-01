@@ -27,6 +27,9 @@ from typing import Any
 # How much of the end of a document is kept to look for the end tag of the root element. lxml reads
 # at most one chunk (32 KB) after this tag, so a whole-document parser always has the tag in here.
 _TAIL_SIZE = 65536
+# After an unescaped "&" the incremental parser holds everything back until it finds a ";". This
+# comment at the end of the data releases it and adds no mistake to a complete document.
+_RELEASE = b"<!--;-->"
 
 # External document type for documents without one. ``load_dtd=False`` keeps lxml from loading it.
 _EXTERNAL_ID = ' SYSTEM "_"'
@@ -139,10 +142,19 @@ class _TailReader:
         self._source = source
         self.tail: Any = b""
         self.exhausted = False
+        # Whether to end the data with ``_RELEASE``, and whether that was done.
+        self.release = False
+        self.released = False
 
     def read(self, size: int = -1) -> Any:
         data = self._source.read(size)
         if not data:
+            # Not in a tag or comment that is cut, because the added one would end it, and not in UTF-16.
+            if self.release and not self.released and b"\0" not in self.tail:
+                end = self.tail.rfind(b">")
+                if end > self.tail.rfind(b"<") and self.tail.rfind(b"-->") >= self.tail.rfind(b"<!--"):
+                    self.released = True
+                    return _RELEASE
             self.exhausted = True
         elif len(data) >= _TAIL_SIZE or not self.tail:
             self.tail = data[-_TAIL_SIZE:]
@@ -178,17 +190,6 @@ def _closes(tag: str, elem: Any) -> bool:
     return re.fullmatch(rf"</{re.escape(_qualified_name(elem))}\s*>", tag) is not None
 
 
-def _is_complete(root: Any, errors: list[Any], tags: list[str]) -> bool:
-    """Whether a document with mistakes goes on to the end tag of its root element."""
-    types = {e.type_name for e in errors}
-    if "ERR_DOCUMENT_END" in types and any(_closes(tag, root) for tag in tags):
-        # Something else follows the root element.
-        return True
-    # The last end tag can also be that of a nested element with the same name as the root element.
-    # Then the missing end tag is the only mistake in the document.
-    return bool(tags) and _closes(tags[-1], root) and not types <= {"ERR_TAG_NOT_FINISHED", "ERR_DOCUMENT_END"}
-
-
 def _last_branch(root: Any) -> list[Any]:
     """The root element, its last child, the last child of that one and so on."""
     branch = [root]
@@ -197,25 +198,60 @@ def _last_branch(root: Any) -> list[Any]:
     return branch
 
 
+def _closed_by_last_tags(tags: list[str]) -> int:
+    """How many elements the end tags at the end of ``tags`` close, with an empty element before them."""
+    count = 0
+    for tag in reversed(tags):
+        if not tag.startswith("</"):
+            return count + tag.endswith("/>")
+        count += 1
+    return count
+
+
+def _is_complete(root: Any, errors: list[Any], tags: list[str]) -> bool:
+    """Whether a document with mistakes goes on to the end tag of its root element."""
+    if not tags or not _closes(tags[-1], root):
+        return False
+    # The last end tag can also be that of a nested element with the same name as the root element.
+    # Then the missing end tag can be the only mistake. libxml2 2.9 calls it ERR_DOCUMENT_END.
+    if {e.type_name for e in errors} <= {"ERR_TAG_NOT_FINISHED", "ERR_DOCUMENT_END"}:
+        return False
+    branch = _last_branch(root)
+    if all(_qualified_name(elem) != _qualified_name(root) for elem in branch[1:]):
+        return True
+    # The end tags of a complete document close the whole branch.
+    return _closed_by_last_tags(tags) >= len(branch)
+
+
+def _has_root_end_tag(root: Any, tags: list[str]) -> bool:
+    """Whether the root element is closed, if its name is unique. Anything can follow it."""
+    local = root.tag.rsplit("}", 1)[-1]
+    return any(_closes(tag, root) for tag in tags) and next(root.iterdescendants(f"{{*}}{local}"), None) is None
+
+
 def _open_elements(root: Any, tags: list[str]) -> list[Any]:
     """Elements that have no end tag in a document that breaks off, outermost first."""
     branch = _last_branch(root)
-    for i, elem in enumerate(branch[1:], start=1):
-        name = re.escape(_qualified_name(elem))
-        own = [tag for tag in tags if re.match(rf"</?{name}(?=[\s/>]|\Z)", tag)]
-        if own and (_closes(own[-1], elem) or own[-1].endswith("/>")):
-            return branch[:i]
-    return branch
+    if tags and not tags[-1].endswith(">"):
+        if re.match(r"<[^/]", tags[-1]):
+            # The parser makes an element of a start tag that is cut.
+            return branch
+        tags = tags[:-1]
+    return branch[: max(1, len(branch) - _closed_by_last_tags(tags))]
 
 
-def _break_message(root: Any, errors: list[Any], prolog: _PrologReader) -> str:
-    """Describe where a document breaks off."""
+def _break_message(root: Any, errors: list[Any], prolog: _PrologReader, released: bool = False) -> str:
+    """Describe where a document breaks off. ``released``: whether the data ended with ``_RELEASE``."""
     message = f"the XML document is truncated or damaged: <{_qualified_name(root)}> is not closed"
-    # libxml2 before 2.14 also reports "Extra content at the end" here, which is misleading.
+    # libxml2 2.9 also reports "Extra content at the end" here, which is misleading.
     own = [e for e in errors if e.type_name != "ERR_DOCUMENT_END"] or errors
     if own:
         last = own[-1]
-        column = prolog.source_column(last.line, last.column)
+        column = last.column
+        if released and last.type_name in {"ERR_TAG_NOT_FINISHED", "ERR_DOCUMENT_END"}:
+            # The parser reports these at the end of the data, which is after the added comment.
+            column -= len(_RELEASE)
+        column = prolog.source_column(last.line, column)
         message += f" (last error: {last.message}, line {last.line}, column {column})"
     return message
 
@@ -271,7 +307,10 @@ def _parse_stream(etree: Any, source: Any, parser: Any, recover: bool) -> Any:
     if not errors:
         return tree
     tags = _tail_tags(reader.tail, root)
-    if _is_complete(root, errors, tags):
+    # ERR_DOCUMENT_END: the root element is closed, and something else follows it. This is not
+    # reported after another mistake.
+    closed = any(e.type_name == "ERR_DOCUMENT_END" for e in errors) or _has_root_end_tag(root, tags)
+    if closed or _is_complete(root, errors, tags):
         return tree
     raise XMLBreakError(_break_message(root, errors, prolog), root=root, open_elements=_open_elements(root, tags))
 
@@ -306,6 +345,43 @@ def safe_iterparse(source: Any, events: tuple[str, ...] | None = None, recover: 
     return _checked_events(etree, source, kwargs)
 
 
+def _check_end(
+    context: Any, reader: _TailReader, prolog: _PrologReader, last: Any, late: list[Any]
+) -> tuple[list[Any], XMLBreakError | None]:
+    """Find out whether a document that was read with ``iterparse`` breaks off.
+
+    Args:
+        context: The ``iterparse`` object, after its last event
+        reader: Source of ``context``
+        prolog: Source of ``reader``, for the position of an error
+        last: The last event before the end of the data, or the first of ``late``
+        late: Events that came after the end of the data
+
+    Returns:
+        The events of ``late`` that belong to complete elements, and the error if the document breaks off.
+    """
+    root = context.root
+    if root is None:
+        return [], XMLBreakError("no XML document element")
+    errors = list(context.error_log.filter_from_fatals())
+    closed = not late and last is not None and last[1] is root
+    if not errors or closed:
+        return late, None
+    tags = _tail_tags(reader.tail, root)
+    # An unescaped "<" stops the incremental parser: it ignores the rest of the document.
+    stopped = any(e.type_name == "ERR_NAME_REQUIRED" and e.message.startswith("StartTag") for e in errors)
+    # If the data was released, only a wrong end tag can leave the root element of a complete document open.
+    unbalanced = not reader.released or any(e.type_name == "ERR_TAG_NAME_MISMATCH" for e in errors)
+    if not stopped and unbalanced and _is_complete(root, errors, tags):
+        return late, None
+    complete: list[Any] = []
+    if not reader.released:
+        # Some elements can be complete, because the parser has held them back.
+        open_elements = _last_branch(root) if stopped else _open_elements(root, tags)
+        complete = [(event, elem) for event, elem in late if elem not in open_elements]
+    return complete, XMLBreakError(_break_message(root, errors, prolog, reader.released), root=root)
+
+
 def _checked_events(etree: Any, source: Any, kwargs: dict[str, Any]) -> Iterator[Any]:
     """Yield the events of a document and raise where it breaks off."""
     if not hasattr(source, "read"):
@@ -315,36 +391,27 @@ def _checked_events(etree: Any, source: Any, kwargs: dict[str, Any]) -> Iterator
     prolog = _PrologReader(source)
     reader = _TailReader(prolog)
     context = etree.iterparse(reader, **kwargs)
+    reader.release = True
     item: Any = None
     late: list[Any] = []
-    for item in context:
-        if reader.exhausted:
-            # Elements that no tag has closed, and those that the parser has held back: after
-            # an unescaped "&" it waits for a ";" before it goes on.
-            late = [item, *context]
-            break
-        yield item
+    try:
+        for item in context:
+            if reader.exhausted:
+                # Elements that no tag has closed, and if the data was not released, also those
+                # that the parser has held back.
+                late = [item, *context]
+                break
+            yield item
+    except etree.XMLSyntaxError as e:
+        # lxml 4.9 raises this for a document without a root element.
+        if not reader.tail:
+            raise
+        raise XMLBreakError("no XML document element") from e
 
-    root = context.root
-    if root is None:
-        raise XMLBreakError("no XML document element")
-    errors = list(context.error_log.filter_from_fatals())
-    closed = not late and item is not None and item[1] is root
-    if not errors or closed:
-        yield from late
-        return
-    tags = _tail_tags(reader.tail, root)
-    # An unescaped "<" stops the incremental parser: it ignores the rest of the document.
-    stopped = any(e.type_name == "ERR_NAME_REQUIRED" and e.message.startswith("StartTag") for e in errors)
-    if not stopped and _is_complete(root, errors, tags):
-        yield from late
-        return
-    open_elements = _last_branch(root)
-    if not stopped and any(elem not in open_elements for _event, elem in late):
-        # Some elements were held back, so the last ones can be complete.
-        open_elements = _open_elements(root, tags)
-    yield from [(event, elem) for event, elem in late if elem not in open_elements]
-    raise XMLBreakError(_break_message(root, errors, prolog), root=root)
+    complete, error = _check_end(context, reader, prolog, item, late)
+    yield from complete
+    if error is not None:
+        raise error
 
 
 def parse_for_reader(reader: Any, source: Any, empty_ok: bool = False) -> tuple[Any, list[Any]]:
