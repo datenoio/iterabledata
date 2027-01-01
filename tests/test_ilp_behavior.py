@@ -4,13 +4,15 @@ Pins the observable behavior of ``iterable.datatypes.ilp.parse_line_protocol``
 before/after the behavior-preserving decomposition: the character-scan state
 machine (quotes, escapes, space separators, timestamp detection), measurement/
 tag splitting, field value parsing, and error paths. Includes several quirky
-but stable behaviors (escaped commas in tags, ambiguous timestamps, unclosed
-quotes) that must be preserved exactly.
+but stable behaviors (ambiguous timestamps, unclosed quotes) that must be
+preserved exactly. ``TestEscapes`` and ``TestRoundTrip`` cover escape handling.
 """
+
+import itertools
 
 import pytest
 
-from iterable.datatypes.ilp import parse_line_protocol
+from iterable.datatypes.ilp import ILPIterable, format_line_protocol, parse_line_protocol
 
 
 class TestBasicParsing:
@@ -115,10 +117,9 @@ class TestFieldValueTypes:
 class TestQuirkyBehaviors:
     """Odd but stable outputs that the refactor must preserve."""
 
-    def test_escaped_comma_in_tag_splits_anyway(self):
-        """Tag splitting is a plain str.split(','); the escaped comma splits the tag."""
+    def test_escaped_comma_in_tag_does_not_split(self):
         result = parse_line_protocol("m,tag=a\\,b x=1")
-        assert result["tags"] == {"tag": "a\\"}
+        assert result["tags"] == {"tag": "a,b"}
 
     def test_escaped_space_in_tag_unescaped(self):
         result = parse_line_protocol("m,tag=a\\ b x=1")
@@ -197,7 +198,7 @@ class TestPartSplitting:
 
     def test_timestamp_after_escaped_backslash_closing_string(self):
         result = parse_line_protocol('m x=1,note="a\\\\" 1700000000000000000')
-        assert result["fields"] == {"x": 1.0, "note": "a\\\\"}
+        assert result["fields"] == {"x": 1.0, "note": "a\\"}
         assert result["time"] == "1700000000000000000"
 
     def test_unclosed_quote_swallows_timestamp(self):
@@ -231,6 +232,119 @@ class TestPartSplitting:
         result = parse_line_protocol("m x=1   123")
         assert result["fields"] == {"x": 1.0}
         assert result["time"] == "123"
+
+
+class TestEscapes:
+    """Escapes as the InfluxDB Line Protocol defines them, in lines from other writers."""
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            (r"C:\\new", "C:\\new"),
+            (r"C:\\new\\", "C:\\new\\"),
+            (r"a\nb\tc\rd", "a\nb\tc\rd"),
+            (r"\\n\n", "\\n\n"),
+            (r"\\\"", '\\"'),
+            (r"\d+ \w", r"\d+ \w"),  # Not escapes: the backslash is literal
+        ],
+    )
+    def test_string_field(self, raw, expected):
+        result = parse_line_protocol(f'm f="{raw}",x=1 5')
+        assert result["fields"] == {"f": expected, "x": 1.0}
+        assert result["time"] == "5"
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            (r"a\,b\ c\=d", "a,b c=d"),
+            (r"C:\new", r"C:\new"),  # Only commas, spaces and '=' are escaped in tags
+            (r"C:\\new", r"C:\\new"),
+            (r"a\\,b", r"a\,b"),
+            (r"a\\ b", r"a\ b"),
+            (r"5\"", r"5\""),
+        ],
+    )
+    def test_tag_value(self, raw, expected):
+        result = parse_line_protocol(f"m,t={raw},u=z x=1 5")
+        assert result == {"measurement": "m", "tags": {"t": expected, "u": "z"}, "fields": {"x": 1.0}, "time": "5"}
+
+    def test_escaped_separators_in_names_kept_as_written(self):
+        result = parse_line_protocol(r"my\,m,a\,b=1,c\=d=2,e\ f=3 x=1")
+        assert result["measurement"] == r"my\,m"
+        assert result["tags"] == {r"a\,b": "1", r"c\=d": "2", r"e\ f": "3"}
+        assert result["fields"] == {"x": 1.0}
+
+    def test_single_quote_character_in_tag_is_literal(self):
+        """An unpaired quote in a tag does not hide the space before the fields."""
+        result = parse_line_protocol('m,size=5" x="a b",y=1 5')
+        assert result["tags"] == {"size": '5"'}
+        assert result["fields"] == {"x": "a b", "y": 1.0}
+        assert result["time"] == "5"
+
+    def test_quoted_space_in_tag_does_not_separate(self):
+        """Not valid Line Protocol, but accepted."""
+        result = parse_line_protocol('m,city="New York",u=z x=1')
+        assert result["tags"] == {"city": '"New York"', "u": "z"}
+        assert result["fields"] == {"x": 1.0}
+
+
+# One value for each kind of special character, and the combinations that are easy to confuse
+ROUND_TRIP_VALUES = [
+    "C:\\new",
+    "C:\\new\\",
+    "\\",
+    "\\\\",
+    "\\n",
+    'say "hi there"',
+    '"',
+    '\\"',
+    '5" pipe',
+    "tab\there",
+    "trailing tab\t",
+    "a,b",
+    "a\\,b",
+    "a b",
+    "a\\ b",
+    "trailing space ",
+    "k=v",
+    "a\\=b",
+    "a, b = \\",
+    "",
+]
+LINE_BREAK_VALUES = ["line\nbreak", "carriage\rreturn", "\r\n", "\\\n", "a\\nb\n"]
+
+
+class TestRoundTrip:
+    """Values written by ILPIterable read back unchanged."""
+
+    @staticmethod
+    def round_trip(tmp_path, records):
+        path = str(tmp_path / "data.ilp")
+        with ILPIterable(path, mode="w") as target:
+            target.write_bulk(records)
+        with ILPIterable(path) as source:
+            return list(source)
+
+    def test_string_fields(self, tmp_path):
+        records = [
+            {"measurement": "m", "tags": {"u": "z"}, "fields": {"f": value, "g": 1, "h": value}, "time": "17"}
+            for value in ROUND_TRIP_VALUES + LINE_BREAK_VALUES
+        ]
+        assert self.round_trip(tmp_path, records) == records
+
+    def test_tags(self, tmp_path):
+        """A line break in a tag value has no representation in Line Protocol."""
+        records = [
+            {"measurement": "m", "tags": {"t": first, "u": last}, "fields": {"f": "x y", "g": 1}, "time": "17"}
+            for first, last in itertools.product(ROUND_TRIP_VALUES, repeat=2)
+        ]
+        assert self.round_trip(tmp_path, records) == records
+
+    def test_short_combinations_of_special_characters(self):
+        for chars in itertools.chain.from_iterable(itertools.product('\\",= \tn', repeat=n) for n in range(5)):
+            value = "".join(chars)
+            record = {"measurement": "m", "tags": {"t": value, "u": value}, "fields": {"f": value, "g": value}}
+            assert parse_line_protocol(format_line_protocol(record)) == record
 
 
 class TestIterableIntegration:

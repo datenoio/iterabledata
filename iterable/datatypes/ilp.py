@@ -8,80 +8,107 @@ from ..base import BaseCodec, BaseFileIterable
 from ..helpers.utils import rowincount
 from ..types import Row
 
-# Runs of spaces outside quotes. Escaped characters and whole quoted strings are consumed as
-# single matches, so a match that starts with a space is always a separator candidate. An
-# unclosed quote runs to the end of the line.
+# The measurement and tags, up to the first space that separates them from the fields. A
+# backslash escapes only the character after it and is otherwise literal here, so '\\ ' is a
+# backslash and an escaped space. Quotes are ordinary characters, except that spaces between two
+# quotes do not separate when no '=' comes before the closing quote ('"my m",t=1 x=1').
+_HEAD_RE = re.compile(r'(?:[^ "\\]+|\\ ?|"[^ "\\]*(?:\\.[^ "\\]*)*(?: [^"=]*)?"|")*', re.DOTALL)
+
+# Separator between tags
+_TAG_COMMA_RE = re.compile(r"(?<!\\),")
+
+# A tag value that ends with a backslash makes the separator after it look escaped. The value
+# itself cannot contain an unescaped '=', so a name and '=' after the separator show that it is
+# a real one: 't=C:\,u=1' is two tags, and 't=C:\ x=1' is a tag and a field. A tag key can contain
+# an escaped space too, so the last pattern checks that the space is in a value; the one before it
+# is a cheap test that rules out most lines.
+_TAG_AFTER_BACKSLASH_RE = re.compile(r"\\,([^,=]+)(?<!\\)=")
+_NAME_AFTER_SPACE_RE = re.compile(r"\\ [^,= ]+(?<!\\)=")
+_FIELD_AFTER_BACKSLASH_RE = re.compile(r"(?<!\\)=(?:[^,=\\]|\\[,=]?)*\\(?= [^,= ]+(?<!\\)=)")
+
+# Runs of spaces outside quotes in the fields. Escaped characters and whole quoted strings are
+# consumed as single matches, so a match that starts with a space is always a separator
+# candidate. An unclosed quote runs to the end of the line.
 _SCAN_RE = re.compile(r'\\.|"[^"\\]*(?:\\.[^"\\]*)*(?:"|\\?\Z)| +', re.DOTALL)
+
+# A quoted field value. Backslashes pair with the next character, so the quote after an escaped
+# backslash closes the string.
+_STRING_RE = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"', re.DOTALL)
 
 
 def _split_line_parts(line: str) -> tuple[str, str, str | None]:
     """Split a line into (measurement_part, fields_part, timestamp_part).
 
-    Only spaces outside double quotes and not escaped with a backslash separate parts. The
-    first one with a '=' somewhere after it starts the fields. A later one starts the timestamp
-    when the rest of the line is all digits, or has no '=' and is longer than 10 characters;
-    otherwise the space belongs to the field value. Escapes and quotes are kept verbatim in the
-    raw parts. Parts are stripped before returning.
+    The first separating space starts the fields if there is a '=' somewhere after it. A later
+    one, outside double quotes and not escaped, starts the timestamp when the rest of the line is
+    all digits, or has no '=' and is longer than 10 characters; otherwise the space belongs to the
+    field value. Escapes and quotes are kept verbatim in the raw parts. The fields and the
+    timestamp are stripped; the measurement part is not, because its last tag value can end with
+    an escaped space or a tab.
     """
     last_eq = line.rfind("=")
-    fields_start = -1
+    head_end = _HEAD_RE.match(line).end()  # type: ignore[union-attr]  # matches any string
+    if _NAME_AFTER_SPACE_RE.search(line, 0, head_end):
+        backslash = _FIELD_AFTER_BACKSLASH_RE.search(line, 0, head_end)
+        if backslash:
+            head_end = backslash.end()
+    if head_end >= last_eq:
+        return line, "", None  # No '=' ahead: the whole line is the measurement part
 
-    for match in _SCAN_RE.finditer(line):
+    head = line[:head_end]
+    for match in _SCAN_RE.finditer(line, head_end + 1):
         pos = match.start()
-        if line[pos] != " ":
-            continue
-        if pos < last_eq:
-            if fields_start == -1:
-                fields_start = pos + 1
-        elif fields_start == -1:
-            break  # No '=' ahead: the whole line is the measurement part
-        else:
+        if pos > last_eq and line[pos] == " ":
             remaining = line[pos + 1 :].strip()
             if remaining.isdigit() or len(remaining) > 10:
-                return line[: fields_start - 1].strip(), line[fields_start:pos].strip(), remaining
+                return head, line[head_end + 1 : pos].strip(), remaining
 
-    if fields_start == -1:
-        return line.strip(), "", None
-    return line[: fields_start - 1].strip(), line[fields_start:].strip(), None
+    return head, line[head_end + 1 :].strip(), None
 
 
 def _parse_measurement_and_tags(measurement_part: str) -> tuple[str, dict]:
     """Split the measurement part into (measurement, tags).
 
     Tags come after the measurement, separated by commas, and have '=' signs;
-    a comma without a following '=' is part of the measurement name.
+    a comma without a following '=' is part of the measurement name. Escaped commas and
+    '=' signs do not separate. The measurement and the tag keys are kept as written.
     """
     if "," not in measurement_part:
         return measurement_part, {}
 
-    comma_pos = measurement_part.find(",")
+    if "\\," in measurement_part:
+        measurement, *tag_parts = _TAG_COMMA_RE.split(measurement_part)
+    else:
+        measurement, *tag_parts = measurement_part.split(",")
+
     # Check if there's an = sign after the first comma (indicating tags)
-    if "=" not in measurement_part[comma_pos + 1 :]:
+    if measurement_part.find("=", len(measurement)) == -1:
         # No tags, comma is part of measurement name
         return measurement_part, {}
 
-    measurement = measurement_part[:comma_pos]
-    tags_str = measurement_part[comma_pos + 1 :]
-
     tags = {}
-    # Parse tags - split on commas, but handle escaped commas
-    # Use a simple approach: split on comma, then check for escaped commas
-    # For ILP, commas in tag values should be escaped, so we can split on comma
-    for tag_part in tags_str.split(","):
-        if "=" not in tag_part:
-            continue
-        # Split on first = (tag keys can't contain =)
+    for tag_part in tag_parts:
+        # Split on the first = that is not escaped
         eq_pos = tag_part.find("=")
-        if eq_pos > 0:
-            tags[tag_part[:eq_pos]] = unescape_value(tag_part[eq_pos + 1 :])
+        while eq_pos > 0 and tag_part[eq_pos - 1] == "\\":
+            eq_pos = tag_part.find("=", eq_pos + 1)
+        if eq_pos <= 0:
+            continue
+        key, start = tag_part[:eq_pos], eq_pos + 1
+        if "\\," in tag_part:
+            for match in _TAG_AFTER_BACKSLASH_RE.finditer(tag_part, start):
+                tags[key] = unescape_value(tag_part[start : match.start() + 1])
+                key, start = match[1], match.end()
+        tags[key] = unescape_value(tag_part[start:])
     return measurement, tags
 
 
 def _find_closing_quote(fields_part: str, quote_start: int) -> int:
     """Locate the closing quote of a quoted field value, skipping escaped quotes."""
     quote_end = fields_part.find('"', quote_start + 1)
-    while quote_end != -1 and fields_part[quote_end - 1] == "\\":
-        quote_end = fields_part.find('"', quote_end + 1)
+    if quote_end != -1 and fields_part[quote_end - 1] == "\\":
+        match = _STRING_RE.match(fields_part, quote_start)
+        quote_end = match.end() - 1 if match else -1
     return quote_end if quote_end != -1 else len(fields_part)
 
 
@@ -151,12 +178,22 @@ def parse_line_protocol(line: str) -> dict:
 
 
 def unescape_value(value: str) -> str:
-    """Unescape InfluxDB Line Protocol values"""
-    # In ILP, commas, spaces, and equals signs need to be escaped
-    # But for simplicity, we'll handle basic cases
+    """Unescape an InfluxDB Line Protocol tag value"""
+    # Commas, spaces and equals signs are the only escaped characters in a tag value. Any other
+    # backslash is literal, also one before an escaped character: '\\,' is a backslash and a comma.
     if "\\" not in value:
         return value
     return value.replace("\\,", ",").replace("\\ ", " ").replace("\\=", "=")
+
+
+def unescape_string(value: str) -> str:
+    """Unescape a string field value without its quotes; other backslashes are literal"""
+    if "\\" not in value:
+        return value
+    if "\\\\" in value:
+        # Between escaped backslashes, every backslash starts an escape of its own
+        return "\\".join([unescape_string(part) for part in value.split("\\\\")])
+    return value.replace('\\"', '"').replace("\\n", "\n").replace("\\r", "\r").replace("\\t", "\t")
 
 
 def parse_field_value(value: str):
@@ -178,10 +215,7 @@ def parse_field_value(value: str):
         if not value.endswith('"'):
             return value
         # Unescape string
-        value = value[1:-1]
-        if "\\" not in value:
-            return value
-        return value.replace('\\"', '"').replace("\\n", "\n").replace("\\t", "\t")
+        return unescape_string(value[1:-1])
 
     # Boolean values
     if first in "tTfF":
@@ -253,6 +287,13 @@ def escape_value(value: str) -> str:
     return value.replace(",", "\\,").replace(" ", "\\ ").replace("=", "\\=")
 
 
+def escape_string(value: str) -> str:
+    """Escape a string field value, without the surrounding quotes"""
+    return (
+        value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+    )
+
+
 def format_field_value(value) -> str:
     """Format a Python value for InfluxDB Line Protocol"""
     if isinstance(value, bool):
@@ -263,12 +304,10 @@ def format_field_value(value) -> str:
         return str(value)
     elif isinstance(value, str):
         # Escape string and quote it
-        escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\t", "\\t")
-        return f'"{escaped}"'
+        return f'"{escape_string(value)}"'
     else:
         # Convert to string and quote
-        escaped = str(value).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\t", "\\t")
-        return f'"{escaped}"'
+        return f'"{escape_string(str(value))}"'
 
 
 class ILPIterable(BaseFileIterable):

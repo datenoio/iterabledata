@@ -1,8 +1,11 @@
 """Behavior-pinning tests for the N-Triples and N-Quads line parsers.
 
 Pins the records produced for quotes, escapes, separators and malformed lines, so that the
-tokenizer shared by both readers can change without changing its output.
+tokenizer shared by both readers can change without changing its output, and checks that written
+literals read back unchanged.
 """
+
+import itertools
 
 import pytest
 
@@ -55,6 +58,98 @@ class TestObjects:
     def test_uri_object(self, cls, tmp_path):
         expected = {"": "http://ex.org/o", "type": "uri", "datatype": None, "language": None}
         assert read_object(cls, tmp_path, "<http://ex.org/o>") == expected
+
+
+@pytest.mark.parametrize("cls", [NTriplesIterable, NQuadsIterable])
+class TestEscapes:
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            (r'"C:\\new"', literal("C:\\new")),
+            (r'"C:\\new\\"', literal("C:\\new\\")),
+            (r'"C:\\new\\"@en', literal("C:\\new\\", language="en")),
+            (r'"\\"^^<http://ex.org/t>', literal("\\", datatype="http://ex.org/t")),
+            (r'"a\\\"b"', literal('a\\"b')),
+            (r'"\b\f\'"', literal("\b\f'")),
+            (r'"caf\u00E9 \U0001F600"', literal("caf\u00e9 \U0001f600")),
+            (r'"\\u00E9"', literal("\\u00E9")),
+            (r'"\u0022\u005C"', literal('"\\')),
+            # Kept as written: an unknown escape, too few digits, a surrogate, beyond Unicode
+            (r'"\q \u00E \uD83D \UFFFFFFFF"', literal(r"\q \u00E \uD83D \UFFFFFFFF")),
+            (r'"1"^^<http://ex.org/\u00E9>', literal("1", datatype="http://ex.org/\u00e9")),
+        ],
+    )
+    def test_object(self, cls, tmp_path, raw, expected):
+        assert read_object(cls, tmp_path, raw) == expected
+
+    def test_iri(self, cls, tmp_path):
+        """Escapes of characters that an IRI cannot contain stay, so that it can be written again."""
+        raw = r"<http://ex.org/\u00E9/\U0001F600/a\u0020b\u003E>"
+        expected = "http://ex.org/\u00e9/\U0001f600/" + r"a\u0020b\u003E"
+        (record,) = read(cls, tmp_path, f"{raw} {raw} {raw} .\n")
+        assert [record[key] for key in ("subject", "predicate", "object")] == [expected] * 3
+
+
+ROUND_TRIP_VALUES = [
+    "C:\\new",
+    "C:\\new\\",
+    "\\",
+    "\\\\",
+    "\\u0041",
+    'say "hi there"',
+    '\\"',
+    "line\nbreak",
+    "carriage\rreturn",
+    "\\\n",
+    "tab\there",
+    "a,b",
+    " a b ",
+    "k=v",
+    "a\\=b, c .",
+    "caf\u00e9 \U0001f600",
+    "",
+]
+
+
+@pytest.mark.parametrize("cls", [NTriplesIterable, NQuadsIterable])
+class TestRoundTrip:
+    """Literals written by the library read back unchanged."""
+
+    @staticmethod
+    def record(cls, value, datatype=None, language=None):
+        record = {
+            "subject": "http://ex.org/s",
+            "subject_type": "uri",
+            "predicate": "http://ex.org/p",
+            "predicate_type": "uri",
+            "object": value,
+            "object_type": "literal",
+            "object_datatype": datatype,
+            "object_language": language,
+        }
+        if cls is NQuadsIterable:
+            record |= {"graph": "http://ex.org/g", "graph_type": "uri"}
+        return record
+
+    @staticmethod
+    def round_trip(cls, tmp_path, records):
+        path = str(tmp_path / "data.nt")
+        with cls(path, mode="w") as target:
+            target.write_bulk(records)
+        with cls(path) as source:
+            return list(source)
+
+    @pytest.mark.parametrize(
+        "suffix", [{}, {"language": "en"}, {"datatype": "http://ex.org/t"}], ids=["plain", "language", "datatype"]
+    )
+    def test_values(self, cls, tmp_path, suffix):
+        records = [self.record(cls, value, **suffix) for value in ROUND_TRIP_VALUES]
+        assert self.round_trip(cls, tmp_path, records) == records
+
+    def test_short_combinations_of_special_characters(self, cls, tmp_path):
+        combinations = itertools.chain.from_iterable(itertools.product('\\"\n\t ,=n', repeat=n) for n in range(5))
+        records = [self.record(cls, "".join(chars)) for chars in combinations]
+        assert self.round_trip(cls, tmp_path, records) == records
 
 
 @pytest.mark.parametrize("cls", [NTriplesIterable, NQuadsIterable])

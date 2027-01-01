@@ -14,6 +14,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scans are replaced with regular expressions: about 3.3x faster per line for Line Protocol and
   2.4x for N-Triples and N-Quads. Records are unchanged.
 
+### Fixed
+
+- **N-Triples, N-Quads and InfluxDB Line Protocol: escapes are decoded correctly.** Values that
+  contain backslashes read back as they were written. This changes the values read from existing
+  files.
+  - N-Triples and N-Quads: `"C:\\new\\"@en` was read as `C:\\new\\"@en` without a language, and
+    `\\n` as a backslash and a line break. `\\`, `\b`, `\f`, `\'`, `\uXXXX` and `\UXXXXXXXX` are
+    now decoded, the last two also in IRIs, except for characters that an IRI cannot contain.
+  - Line Protocol string fields: `"C:\\new"` was read with a line break in it, and a string that
+    ends with `\\` swallowed the fields after it. `\\` and `\r` are now decoded, and carriage
+    returns are written as `\r` instead of splitting the record.
+  - Line Protocol tags: an escaped comma (`t=a\,b`) no longer cuts the value, an unpaired double
+    quote no longer hides the fields, and a value can end with a backslash, a space or a tab. Line
+    breaks in tag values still cannot be written: the format has no escape for them.
+
 ## [1.2.0] - 2026-11-08
 
 ### Added

@@ -71,7 +71,7 @@ Format: `measurement[,tag_key=tag_value] field_key=field_value[,field_key=field_
 
 1. **Line-based format**: Each record must fit on a single line
 2. **Format-specific**: Must follow ILP format specification
-3. **Escaping complexity**: Special characters must be properly escaped
+3. **Escaping**: Field strings and tag values are escaped and unescaped automatically. Measurement names, tag keys and field keys are written and read as is, so escape commas, spaces and equals signs in them yourself. A tag value cannot contain a line break, because the format has no escape for it
 4. **Time series focus**: Designed specifically for time series data
 
 ## Compression Support
