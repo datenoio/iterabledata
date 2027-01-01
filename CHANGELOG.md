@@ -36,6 +36,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of producing broken lines or other records: a line break in a name or a tag value, a name
   that ends with a backslash, and a name with a comma or a space right after a tag value that ends
   with a backslash.
+- **Cloud URLs (`s3://`, `gs://`, `az://`, ...): text formats, compression and closing.**
+  - Text formats are read and written as text. Before, CSV, JSON Lines and most other text formats
+    could not be written, and reading raised an error (CSV) or returned no records (`.xyz`,
+    `.pdb`). `.tsv` is read and written with tabs.
+  - `.csv.gz` no longer reads as empty: after detecting the encoding, the codec started again at the
+    end of the data. This also applies to streams passed in with a `codec`. If such a stream cannot
+    go back to its start, `ReadError` is raised instead of reading nothing.
+  - Zstandard, LZ4, XZ, Brotli, Snappy, LZO and ZIP work with cloud URLs, and with streams passed in;
+    they raised `TypeError`.
+  - `close()` closes the stream that `open_iterable()` opened, which completes the upload, and raises
+    the error if the upload fails. Before, that waited for garbage collection, where errors are
+    lost. Streams passed in by the caller stay open.
+  - Opening an object for writing that fails (a format that does not accept a stream, an unknown
+    extension, a wrong option) no longer creates an empty object or replaces an existing one.
+  - Lance and GeoPackage raise `ReadError` for a stream; they returned no records.
+  - A missing object raises `FileNotFoundError`, as documented, instead of `ReadError`.
+  - `.vcf` is recognized as vCard or genomic VCF by its content, as for local files.
+- **`totals()` no longer consumes the remaining records** of a compressed CSV file when it is called
+  during iteration.
 
 ## [1.2.0] - 2026-11-08
 
