@@ -173,16 +173,18 @@ class TestPrepareAtomicTarget:
 
     def test_atomic_returns_temp_path(self, tmp_path):
         target = str(tmp_path / "out.csv")
-        actual, temp = _prepare_atomic_target(target, atomic=True)
-        assert actual == temp == target + ".tmp"
+        actual, staging = _prepare_atomic_target(target, atomic=True)
+        with staging:
+            assert pathlib.Path(actual) == pathlib.Path(staging.name) / "out.csv"
+            assert pathlib.Path(staging.name).parent == tmp_path
 
-    def test_atomic_removes_stale_temp_file(self, tmp_path):
+    def test_atomic_targets_do_not_share_staging(self, tmp_path):
         target = str(tmp_path / "out.csv")
-        stale = target + ".tmp"
-        with open(stale, "w") as f:
-            f.write("stale")
-        _prepare_atomic_target(target, atomic=True)
-        assert not os.path.exists(stale)
+        first, first_staging = _prepare_atomic_target(target, atomic=True)
+        with first_staging:
+            second, second_staging = _prepare_atomic_target(target, atomic=True)
+            with second_staging:
+                assert first != second
 
 
 class TestScanSchemaKeys:
@@ -207,19 +209,15 @@ class TestScanSchemaKeys:
 
 class TestBuildOutputArgs:
     def test_flat_output_gets_keys(self):
-        args = _build_output_args("out.csv", "out.csv", True, ["a", "b"], {})
+        args = _build_output_args(True, ["a", "b"], {})
         assert args["keys"] == ["a", "b"]
 
     def test_user_args_merged(self):
-        args = _build_output_args("out.csv", "out.csv", True, ["a"], {"delimiter": ";"})
+        args = _build_output_args(True, ["a"], {"delimiter": ";"})
         assert args["delimiter"] == ";"
 
-    def test_atomic_temp_target_carries_format(self):
-        args = _build_output_args("out.parquet", "out.parquet.tmp", False, [], {})
-        assert args["format"] == "parquet"
-
     def test_explicit_format_not_overridden(self):
-        args = _build_output_args("out.parquet", "out.parquet.tmp", False, [], {"format": "jsonl"})
+        args = _build_output_args(False, [], {"format": "jsonl"})
         assert args["format"] == "jsonl"
 
 
