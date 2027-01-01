@@ -7,18 +7,17 @@ import pytest
 from iterable import open_iterable
 from iterable.codecs.gzipcodec import GZIPCodec
 from iterable.convert import convert
-from iterable.datatypes.xlsx import XLSXIterable
 
 ROWS = [{"id": str(n), "name": f"name {n}"} for n in range(300)]
 # Codec extension and the module it needs.
 CODECS = [("gz", "gzip"), ("bz2", "bz2"), ("xz", "lzma"), ("zst", "zstandard"), ("lz4", "lz4"), ("br", "brotli_file")]
 
 
-@pytest.fixture(params=["xlsx", "ods"])
+@pytest.fixture(params=[("xlsx", "openpyxl"), ("ods", "odf")], ids=["xlsx", "ods"])
 def extension(request):
-    if request.param == "ods":
-        pytest.importorskip("odf")
-    return request.param
+    name, module = request.param
+    pytest.importorskip(module)
+    return name
 
 
 def _write(path, rows=ROWS):
@@ -78,19 +77,21 @@ def test_closing_twice_keeps_the_output(tmp_path, extension, codec, module):
 
 
 def test_document_that_cannot_be_built_keeps_the_old_file(tmp_path):
-    from openpyxl.utils.exceptions import IllegalCharacterError
-
+    exceptions = pytest.importorskip("openpyxl.utils.exceptions")
     path = tmp_path / "data.xlsx.gz"
     _write(path)
     content = path.read_bytes()
     dest = open_iterable(str(path), mode="w")
     dest.write({"id": "control character \x00"})
-    with pytest.raises(IllegalCharacterError):
+    with pytest.raises(exceptions.IllegalCharacterError):
         dest.close()
     assert path.read_bytes() == content
 
 
 def test_failed_write_is_raised_and_can_be_repeated(tmp_path):
+    pytest.importorskip("openpyxl")
+    from iterable.datatypes.xlsx import XLSXIterable
+
     class FullDiskOnce(GZIPCodec):
         failed = None
 
