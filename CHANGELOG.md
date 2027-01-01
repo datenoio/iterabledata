@@ -49,6 +49,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`convert()` raises `WriteError` when the output cannot be finished**, also without `atomic=True`.
   The error was only added to `result.errors`. Writers also raise errors of the compression codec
   from `close()`.
+- **Snappy and LZO: closing a codec opened for writing works.** `SnappyCodec` and `LZOCodec` raised
+  `ValueError: flush of closed file` from `close()` although the file was complete, and the same kind
+  of error hid a real one, such as a full disk. The file is now closed after a failure too.
 - **`convert()` refuses to write to its own source** (`ValueError`) unless `atomic=True`; the source was
   emptied before it was read. `bulk_convert()` refuses outputs that would overwrite each other or
   another source, before anything is written.
