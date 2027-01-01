@@ -39,7 +39,7 @@ class GeoParquetIterable(ParquetIterable):
     ``geometry_types`` and ``bbox`` accessors.
     """
 
-    # Arrow batches would bypass the GeoParquet metadata that ``_write_records`` adds.
+    # Arrow batches would bypass the GeoParquet metadata that ``_first_table`` adds.
     supports_arrow_batches = False
 
     @staticmethod
@@ -155,14 +155,6 @@ class GeoParquetIterable(ParquetIterable):
             raise ValueError(f"Invalid GeoParquet metadata configuration: {exc}") from exc
         return result
 
-    def _write_records(self, records: list[dict[str, Any]]) -> None:
-        records = self._prepare_records(records)
-        if self.writer is None:
-            table = records_to_table(records)
-            table = table.replace_schema_metadata(self._geo_schema_metadata(table.schema.metadata))
-            self.writer = pyarrow.parquet.ParquetWriter(
-                self.fobj, table.schema, compression=self.compression, use_dictionary=False
-            )
-        else:
-            table = records_to_table(records, self.writer.schema, self.extra_fields, self._output_name())
-        self.writer.write_table(table)
+    def _first_table(self, records: list[dict[str, Any]]) -> pyarrow.Table:
+        table = records_to_table(self._prepare_records(records))
+        return table.replace_schema_metadata(self._geo_schema_metadata(table.schema.metadata))
