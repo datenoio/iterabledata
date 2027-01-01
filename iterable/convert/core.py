@@ -3,12 +3,12 @@ import json
 import logging
 import os
 import shutil
-import tempfile
 import time
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
+from tempfile import TemporaryDirectory, mkdtemp
 from typing import Any
 
 try:
@@ -18,6 +18,7 @@ try:
 except ImportError:
     TQDM_AVAILABLE = False
 
+from ..base import BaseFileIterable
 from ..exceptions import WriteError
 from ..helpers.detect import is_flat, open_iterable
 from ..helpers.format_registry import get_descriptor
@@ -41,14 +42,6 @@ def _is_directory(path: str) -> bool:
     return os.path.isdir(path) and not os.path.islink(path)
 
 
-def _remove_path(path: str) -> None:
-    """Remove a file, a symbolic link or a directory with its content."""
-    if _is_directory(path):
-        shutil.rmtree(path)
-    else:
-        os.remove(path)
-
-
 def _replace_directory(target_dir: str, temp_dir: str) -> None:
     """
     Put ``temp_dir`` in the place of the existing directory ``target_dir``.
@@ -61,7 +54,7 @@ def _replace_directory(target_dir: str, temp_dir: str) -> None:
             not be moved back, at the path given in the message
     """
     name = os.path.basename(target_dir)
-    holder = tempfile.mkdtemp(prefix=f"{name}.old.", dir=os.path.dirname(target_dir) or ".")
+    holder = mkdtemp(prefix=f"{name}.old.", dir=os.path.dirname(target_dir) or ".")
     old_dir = os.path.join(holder, name)
     try:
         os.rename(target_dir, old_dir)
@@ -109,7 +102,7 @@ def _atomic_write(target_file: str, temp_file: str, replace_directory: bool = Fa
         # Clean up temp file on failure
         try:
             if os.path.exists(temp_file):
-                _remove_path(temp_file)
+                os.remove(temp_file)
         except Exception:
             pass  # Ignore cleanup errors
         raise OSError(
@@ -159,47 +152,17 @@ def _check_directory_target(tofile: str, toiterableargs: IterableArgs) -> None:
 
 def _prepare_atomic_target(
     tofile: str, atomic: bool, toiterableargs: IterableArgs | None = None
-) -> tuple[str, str | None]:
-    """Return the actual write target and temp file path (when atomic).
+) -> tuple[str, TemporaryDirectory | None]:
+    """Return the write target and its private staging directory when atomic.
 
     Raises:
-        OSError: If the target is a directory that must not be replaced, or a directory with the
-            temporary name is in the way and cannot be removed
+        FileExistsError: If the target is a directory that must not be replaced
     """
     if not atomic:
         return tofile, None
-    toiterableargs = toiterableargs or {}
-    _check_directory_target(tofile, toiterableargs)
-    temp_file = os.path.join(os.path.dirname(tofile) or ".", os.path.basename(tofile) + ".tmp")
-    if _is_directory(temp_file):
-        if not _writes_directory(tofile, toiterableargs):
-            # Not a leftover of an earlier conversion: this format never writes a directory.
-            raise FileExistsError(
-                f"'{temp_file}' is a directory, but atomic=True needs this name for the temporary output. "
-                "Rename or remove it."
-            )
-        # A failure must be raised: the writer would add to the rows that are left there.
-        shutil.rmtree(temp_file)
-    elif os.path.exists(temp_file):
-        try:
-            os.remove(temp_file)
-        except Exception as e:
-            logging.warning(f"Failed to remove existing temporary file '{temp_file}': {e}")
-    return temp_file, temp_file
-
-
-def _close_output(it: Any) -> None:
-    """Close the destination; a failure means that the output is incomplete, so it is raised."""
-    try:
-        it.close()
-    except WriteError:
-        raise
-    except Exception as e:
-        raise WriteError(
-            f"Failed to finish the output: {e}",
-            filename=getattr(it, "filename", None),
-            error_code="OUTPUT_CLOSE_FAILED",
-        ) from e
+    _check_directory_target(tofile, toiterableargs or {})
+    staging = TemporaryDirectory(prefix=".iterabledata-", dir=os.path.dirname(tofile) or ".")
+    return os.path.join(staging.name, os.path.basename(tofile)), staging
 
 
 def _close_quietly(it: Any, err_msg: str, errors: list[Exception]) -> None:
@@ -212,6 +175,37 @@ def _close_quietly(it: Any, err_msg: str, errors: list[Exception]) -> None:
         logging.warning(f"{err_msg}: {e}")
         if e not in errors:
             errors.append(e)
+
+
+def _close_output(it: Any) -> None:
+    """Close the destination; a failure means that the output is incomplete, so it is raised."""
+    try:
+        if isinstance(it, BaseFileIterable):
+            it._close_for_atomic_write()
+        else:
+            it.close()
+    except WriteError:
+        raise
+    except Exception as e:
+        raise WriteError(
+            f"Failed to finish the output: {e}",
+            filename=getattr(it, "filename", None),
+            error_code="OUTPUT_CLOSE_FAILED",
+        ) from e
+
+
+def _check_staged_output(temp_file: str) -> None:
+    """Raise when the writer stored something next to the staged output.
+
+    Only ``temp_file`` is moved to the destination; the rest is deleted with the staging directory.
+    DuckLake, for example, keeps the data of a catalog in a second directory.
+    """
+    others = sorted(set(os.listdir(os.path.dirname(temp_file))) - {os.path.basename(temp_file)})
+    if others:
+        raise WriteError(
+            f"atomic=True cannot move an output that also consists of {', '.join(map(repr, others))}; use atomic=False",
+            error_code="ATOMIC_NOT_SUPPORTED",
+        )
 
 
 @dataclass
@@ -320,21 +314,11 @@ def _scan_schema_keys(it_in: Any, scan_limit: int | None, is_flatten: bool, sile
     return keys
 
 
-def _build_output_args(
-    tofile: str, actual_tofile: str, is_flat_output: bool, keys: list[str], toiterableargs: IterableArgs
-) -> dict[str, Any]:
-    """Merge auto-detected schema keys and explicit format into output args."""
+def _build_output_args(is_flat_output: bool, keys: list[str], toiterableargs: IterableArgs) -> dict[str, Any]:
+    """Merge auto-detected schema keys with the supplied output args."""
     if is_flat_output:
-        args: dict[str, Any] = {"keys": keys}
-        args.update(toiterableargs)
-    else:
-        args = dict(toiterableargs)
-    # When atomic, actual_tofile has a .tmp extension; carry the real format.
-    if actual_tofile != tofile and "format" not in args:
-        out_ext = (tofile.lower().rsplit(".", 1)[-1] if "." in tofile else None) or ""
-        if out_ext:
-            args = {**args, "format": out_ext}
-    return args
+        return {"keys": keys, **toiterableargs}
+    return dict(toiterableargs)
 
 
 def _estimate_total(metrics: _ConvertMetrics, it_in: Any, use_totals: bool) -> int | None:
@@ -672,7 +656,10 @@ def _finalize_atomic_write(
     tofile: str, temp_file: str | None, metrics: _ConvertMetrics, replace_directory: bool = False
 ) -> None:
     """Atomically move the temp file into place (no-op when not atomic)."""
-    if temp_file is None or not os.path.exists(temp_file):
+    if temp_file is None:
+        return
+    _check_staged_output(temp_file)
+    if not os.path.exists(temp_file):
         return
     try:
         _atomic_write(tofile, temp_file, replace_directory)
@@ -682,14 +669,14 @@ def _finalize_atomic_write(
         raise
 
 
-def _cleanup_temp_file(temp_file: str | None) -> None:
-    """Remove a leftover atomic temp file or directory, tolerating failures."""
-    if temp_file is None or not os.path.exists(temp_file):
+def _cleanup_atomic_target(staging: TemporaryDirectory | None) -> None:
+    """Remove the private staging directory, tolerating cleanup failures."""
+    if staging is None:
         return
     try:
-        _remove_path(temp_file)
+        staging.cleanup()
     except Exception as cleanup_error:
-        logging.warning(f"Failed to clean up temporary file '{temp_file}': {cleanup_error}")
+        logging.warning(f"Failed to clean up staging directory '{staging.name}': {cleanup_error}")
 
 
 def convert(
@@ -814,9 +801,9 @@ def convert(
     should_show_progress = show_progress and not silent and TQDM_AVAILABLE
 
     if atomic:
-        # "a.lance/" names the same directory; the temporary one must be next to it, not in it.
+        # "a.lance/" names the same directory; the staging directory must be next to it, not in it.
         tofile = tofile.rstrip("/" + os.sep)
-    actual_tofile, temp_file = _prepare_atomic_target(tofile, atomic, toiterableargs)
+    actual_tofile, staging = _prepare_atomic_target(tofile, atomic, toiterableargs)
 
     it_in = None
     it_out = None
@@ -846,7 +833,7 @@ def convert(
             silent,
         )
 
-        args = _build_output_args(tofile, actual_tofile, is_flat_output, keys, toiterableargs)
+        args = _build_output_args(is_flat_output, keys, toiterableargs)
         it_out = open_iterable(actual_tofile, mode="w", codecargs=dict(tocodecargs or {}), iterableargs=args)
 
         logging.debug("Converting data")
@@ -901,18 +888,20 @@ def convert(
             _close_output(output)
         else:
             _close_quietly(output, "Error closing output file", metrics.errors)
-        _finalize_atomic_write(tofile, temp_file, metrics, _overwrites_directory(tofile, toiterableargs))
+        _finalize_atomic_write(
+            tofile,
+            actual_tofile if staging is not None else None,
+            metrics,
+            _overwrites_directory(tofile, toiterableargs),
+        )
 
     except Exception as e:
         metrics.errors.append(e)
-        # Writers flush buffered rows on close, which would create the temporary output again.
-        _close_quietly(it_out, "Error closing output file", metrics.errors)
-        it_out = None
-        _cleanup_temp_file(temp_file)
         raise
     finally:
         _close_quietly(it_in, "Error closing input file", metrics.errors)
         _close_quietly(it_out, "Error closing output file", metrics.errors)
+        _cleanup_atomic_target(staging)
 
     return ConversionResult(
         rows_in=metrics.rows_read,

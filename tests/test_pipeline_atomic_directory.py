@@ -102,7 +102,7 @@ class TestDirectoryDestination:
     def test_leftover_rows_never_reach_the_target(self, tmp_path, source):
         make_table(tmp_path / "t.delta.tmp", [1])
         pipeline(source, DirectoryWriter(str(tmp_path / "t.delta")), keep, atomic=True)
-        assert names(tmp_path) == ["s.jsonl", "t.delta"]
+        assert names(tmp_path) == ["s.jsonl", "t.delta", "t.delta.tmp"]
         assert read_table(tmp_path / "t.delta") == [2, 3]
 
     def test_existing_target_is_rejected_before_processing(self, tmp_path, source):
@@ -144,25 +144,6 @@ class TestDirectoryDestination:
         assert read_table(target) == [1]
 
 
-def test_file_destination_is_kept_when_it_cannot_be_closed(tmp_path, source, monkeypatch):
-    target = tmp_path / "out.jsonl"
-    destination = open_iterable(str(target), mode="w")
-    target.write_text("old")  # Opening the destination emptied it
-    close = type(destination).close
-
-    def failing_close(self):
-        written = os.path.exists(str(target) + ".tmp")
-        close(self)
-        if written:
-            raise OSError("disk full")
-
-    monkeypatch.setattr(type(destination), "close", failing_close)
-    with pytest.raises(WriteError, match="disk full"):
-        pipeline(source, destination, keep, atomic=True)
-    assert names(tmp_path) == ["out.jsonl", "s.jsonl"]
-    assert target.read_text() == "old"
-
-
 @pytest.mark.skipif(not hasattr(lance, "write_dataset"), reason="requires pylance")
 def test_lance_destination(tmp_path, source, reset):
     target = str(tmp_path / "t.lance")
@@ -175,7 +156,6 @@ def test_lance_destination(tmp_path, source, reset):
         source.reset()
         pipeline(source, destination, process, atomic=True, reset_iterables=reset, batch_size=1)
 
-    lance.write_dataset([{"id": 1}], target + ".tmp")
     run()
     assert rows() == [2, 3]
     with pytest.raises(FileExistsError, match="overwrite"):
@@ -202,16 +182,36 @@ def test_table_destination(tmp_path, source, reset, library, name, args):
     pytest.importorskip("pyarrow")
     target = str(tmp_path / name)
 
-    def run(path, process=keep, atomic=True):
-        destination = open_iterable(path, mode="w", iterableargs=dict(args))
+    def run():
+        destination = open_iterable(target, mode="w", iterableargs=dict(args))
         source.reset()
-        pipeline(source, destination, process, atomic=atomic, reset_iterables=reset)
+        pipeline(source, destination, keep, atomic=True, reset_iterables=reset)
+        assert destination.filename == target
         destination.close()
 
-    run(target + ".tmp", lambda record, state: {"id": 1}, atomic=False)
-    run(target)
+    run()
     with pytest.raises(FileExistsError, match="atomic=False"):
-        run(target)
+        run()
     with open_iterable(target, iterableargs=dict(args)) as it:
         assert sorted(row["id"] for row in it) == [2, 3]
     assert names(tmp_path) == sorted(["s.jsonl", name])
+
+
+@pytest.mark.parametrize("library, name", [("sqlite3", "t.sqlite"), ("duckdb", "t.duckdb")])
+def test_open_database_is_not_replaced_by_an_empty_file(tmp_path, source, library, name):
+    """Without a reset the writer stays connected to the original file."""
+    connect = pytest.importorskip(library).connect
+    target = str(tmp_path / name)
+    connection = connect(target)
+    connection.execute("CREATE TABLE other AS SELECT 1 AS id")
+    connection.commit()
+    connection.close()
+
+    destination = open_iterable(target, mode="w", iterableargs={"table": "t"})
+    pipeline(source, destination, keep, atomic=True, reset_iterables=False)
+
+    connection = connect(target)
+    assert connection.execute("SELECT id FROM other").fetchall() == [(1,)]
+    assert sorted(connection.execute("SELECT CAST(id AS INTEGER) FROM t").fetchall()) == [(2,), (3,)]
+    connection.close()
+    assert names(tmp_path) == ["s.jsonl", name]

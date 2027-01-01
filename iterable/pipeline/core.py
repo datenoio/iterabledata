@@ -2,12 +2,14 @@ import logging
 import os
 import time
 from collections.abc import Callable
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from ..base import BaseFileIterable, BaseIterable
 from ..convert.core import (
     _atomic_write,
-    _cleanup_temp_file,
+    _check_staged_output,
+    _cleanup_atomic_target,
     _close_output,
     _overwrites_directory,
     _prepare_atomic_target,
@@ -115,6 +117,7 @@ class Pipeline:
         self.atomic = atomic
         self._original_destination_filename: str | None = None
         self._temp_file: str | None = None
+        self._staging: TemporaryDirectory | None = None
         self._replace_directory: bool = False
         self._batch: list[Row] = []
         self._can_bulk_write: bool = False
@@ -145,36 +148,37 @@ class Pipeline:
         if not self.atomic:
             return
         filename = self._destination_atomic_filename()
-        if filename is None:
+        dest = self.destination
+        if filename is None or not isinstance(dest, BaseFileIterable):
             return
-        # "a.lance/" names the same directory; the temporary one must be next to it, not in it.
-        filename = os.fspath(filename).rstrip("/" + os.sep)
+        # "a.lance/" names the same directory; the staging directory must be next to it, not in it.
+        target = os.fspath(filename).rstrip("/" + os.sep)
         # The open writer knows its format and mode, which the filename may not show.
-        dest: Any = self.destination
         args = {"format": dest.id(), "write_mode": getattr(dest, "write_mode", None)}
-        _, self._temp_file = _prepare_atomic_target(filename, True, args)
-        self._original_destination_filename = filename
+        self._temp_file, self._staging = _prepare_atomic_target(target, True, args)
+        self._original_destination_filename = target
         # Asked now, because the Delta writer changes its mode to "append" after the first rows.
-        self._replace_directory = _overwrites_directory(filename, args)
-        self._redirect_destination(self._temp_file)
-
-    def _redirect_destination(self, path: str | None) -> None:
-        """Make the open destination write to ``path``."""
-        dest: Any = self.destination
-        dest.filename = path
-        # Reopen with the new filename if the destination is already open.
-        if getattr(dest, "fobj", None) is not None:
+        self._replace_directory = _overwrites_directory(target, args)
+        was_open = getattr(dest, "fobj", None) is not None
+        if was_open:
             try:
                 dest.close()
             except Exception:
                 pass
+        self._set_destination_path(self._temp_file)
+        # Writers with ``noopen`` create the output themselves; an empty file would be in their way.
+        if was_open or not dest.noopen:
             dest.open()
-        elif dest.id() == "lance":
-            # The writer keeps the path of the dataset separately.
-            dest.dataset_path = path
         elif dest.id() == "paimon" and not self.reset_iterables:
             # The writer has opened the warehouse at the old path.
             dest.reset()
+
+    def _set_destination_path(self, path: str | None) -> None:
+        """Change the path of the destination, also where the writer keeps a copy of it."""
+        dest: Any = self.destination
+        dest.filename = path
+        if dest.id() == "lance":
+            dest.dataset_path = path
 
     def _reset_iterables(self) -> None:
         """Reset source and destination, tolerating sources that cannot."""
@@ -270,19 +274,27 @@ class Pipeline:
             if debug:
                 raise
 
+    def _cleanup_atomic_destination(self) -> None:
+        """Restore the destination path and dispose of its staging directory."""
+        if self._staging is None:
+            return
+        self._set_destination_path(self._original_destination_filename)
+        _cleanup_atomic_target(self._staging)
+        self._staging = self._temp_file = self._original_destination_filename = None
+
     def _finalize_atomic(self) -> None:
-        """Close the destination and move the temp file to the real destination on success."""
+        """Close the destination and move the staged output into place on success."""
         if self._temp_file is None or self._original_destination_filename is None:
             self._close_atomic_destination()
             return
         try:
             # Writers flush their last rows on close; an incomplete output must not be renamed.
             _close_output(self.destination)
+            _check_staged_output(self._temp_file)
             if os.path.exists(self._temp_file):
                 _atomic_write(self._original_destination_filename, self._temp_file, self._replace_directory)
         except Exception as e:
             logger.error(f"Failed to finish the atomic write: {e}")
-            _cleanup_temp_file(self._temp_file)
             raise
 
     def _log_completion(self, stats: dict[str, Any], perf_debug: bool) -> None:
@@ -326,9 +338,6 @@ class Pipeline:
 
         perf_debug = debug or is_debug_enabled()
         self._log_start(perf_debug)
-        self._setup_atomic_destination()
-        if self.reset_iterables:
-            self._reset_iterables()
 
         self._batch = []
         self._can_bulk_write = bool(
@@ -339,18 +348,22 @@ class Pipeline:
         )
 
         try:
+            self._setup_atomic_destination()
+            if self.reset_iterables:
+                self._reset_iterables()
             self._run_records(state, stats, time_start, debug)
+            time_end = time.time()
+            self._finalize_atomic()
         except Exception:
             self._close_atomic_destination()
-            _cleanup_temp_file(self._temp_file)
             raise
+        finally:
+            self._cleanup_atomic_destination()
 
-        time_end = time.time()
         stats["time_end"] = time_end
         stats["duration"] = time_end - time_start
 
         self._log_completion(stats, perf_debug)
-        self._finalize_atomic()
 
         if self.final_func is not None:
             self.final_func(stats, state)

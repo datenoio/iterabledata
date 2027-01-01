@@ -36,18 +36,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of producing broken lines or other records: a line break in a name or a tag value, a name
   that ends with a backslash, and a name with a comma or a space right after a tag value that ends
   with a backslash.
+- **`atomic=True` writes to a private temporary directory** (#53, #54) instead of `<name>.tmp`, in
+  `convert()` and `pipeline()`. Compressed outputs work, overlapping writes do not mix, and rows left
+  by an interrupted run can no longer end up in the destination. Files named `<name>.tmp` are left
+  alone.
 - **`convert(atomic=True)` and `pipeline(atomic=True)` for formats stored as a directory** (Delta,
   Lance, Zarr, Paimon).
-  - A temporary directory left by an interrupted or failed run is removed before writing and after a
-    failure. Its rows could end up in the destination while the call returned normally.
   - A destination directory that already has content raises `FileExistsError` before anything is
     written, instead of an `OSError` at the end. A Delta or Lance table is replaced with
     `write_mode="overwrite"` in `toiterableargs` (`convert()`) or in the `iterableargs` of the
     destination (`pipeline()`); the old table is deleted only after the new one is in place, and
     returns if the exchange fails.
   - `pipeline()` wrote Lance, and Paimon with `reset_iterables=False`, straight to the destination.
-- **`atomic=True` raises `WriteError` when the output cannot be closed**, for files too, and leaves
-  the destination as it was. Writers flush their last rows on close; the error was only added to
+- **`atomic=True` raises `WriteError` when the output cannot be closed** or consists of several parts
+  (a DuckLake catalog with its data directory), for files too, and leaves the destination as it was.
+  Writers flush their last rows on close; the error was only added to
   `result.errors` (`convert()`) or logged (`pipeline()`), and the incomplete output replaced the
   destination.
 
