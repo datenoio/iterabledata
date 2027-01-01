@@ -48,6 +48,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - An element with only white space still gives an empty text.
 - Reading an `.xml` file without `tagname` says that the parameter is required and how to pass it. The
   message was `'XMLIterable' object has no attribute 'tagname'`, and `on_error="skip"` gave no records.
+- **ZIP XML: files without records no longer end the reading.** When a file in the archive, other than the
+  first one, had no element with the name in `tagname`, the records of all files after it were lost without
+  an error. Other subclasses of `ZIPSourceWrapper` were affected too.
+- ZIP XML: reading without `tagname` raises `FormatParseError`, which says that the parameter is required. It
+  gave no records and no error.
 
 ## [1.3.0] - 2027-01-01
 
