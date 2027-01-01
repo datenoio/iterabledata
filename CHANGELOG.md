@@ -127,6 +127,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Lance and GeoPackage raise `ReadError` for a stream; they returned no records.
   - A missing object raises `FileNotFoundError`, as documented, instead of `ReadError`.
   - `.vcf` is recognized as vCard or genomic VCF by its content, as for local files.
+- **CSV: text streams that cannot be rewound, such as pipes, are read** (#55, #56) instead of raising
+  `UnsupportedOperation` or `ReadError` when they are opened. `autodetect` and a `sep=` line have no
+  effect on them: the delimiter is a comma unless `delimiter` is given. `reset()` still raises
+  `ReadError`.
 - **`totals()` no longer consumes the remaining records** of a compressed CSV file when it is called
   during iteration.
 - **`atomic=True` with a URL destination** raises `ValueError` before anything is read or written.

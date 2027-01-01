@@ -26,8 +26,8 @@ pytest tests/test_csv.py -v
 # Specific test function
 pytest tests/test_csv.py::TestCSV::test_read -v
 
-# Parallel execution
-pytest -n auto
+# Parallel execution (without the `tests` argument no tests are collected)
+pytest tests -n auto --no-cov
 
 # With coverage
 pytest --cov=iterable --cov-report=html

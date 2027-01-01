@@ -87,11 +87,11 @@ with open_iterable('output.lance', mode='w') as dest:
 
 ## Limitations
 
-1. **Lance dependency**: Requires `lance` package (`pip install lance`)
+1. **Lance dependency**: Requires the `pylance` package (`pip install pylance`), which is imported as `lance`
 2. **Directory-based**: Lance datasets are directories, not single files
 3. **Flat data only**: Designed for tabular/flat data structures
 4. **Write buffering**: Must call `close()` to flush buffered data
-5. **PyArrow dependency**: Requires `pyarrow` (installed with lance)
+5. **PyArrow dependency**: Requires `pyarrow` (installed with `pylance`)
 
 ## Compression Support
 
@@ -132,7 +132,9 @@ Lance format has built-in compression and optimization. Note that Lance datasets
 To use Lance format, install the required package:
 
 ```bash
-pip install lance
+pip install pylance
 ```
 
-The `lance` package includes `pyarrow` as a dependency, so you don't need to install it separately.
+or `pip install 'iterabledata[lakehouse]'`, which also installs the other lakehouse formats. `pylance` includes `pyarrow` as a dependency, so you don't need to install it separately.
+
+**Note**: The package named `lance` on PyPI is an unrelated project that is also imported as `lance`. If it is installed, remove it first: `pip uninstall -y lance && pip install pylance`.
