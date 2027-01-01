@@ -19,6 +19,18 @@ from iterable.plugins import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _isolated_global_registry(monkeypatch):
+    """Give each test an empty global registry and undiscovered plugins, and restore both afterwards.
+
+    The registry is shared by the whole process. Entries left behind made other tests fail,
+    depending on the order and, with pytest-xdist, on which tests ran in the same worker.
+    """
+    monkeypatch.setattr("iterable.plugins.registry._registry", PluginRegistry())
+    monkeypatch.setattr("iterable.plugins.loader._discovered", False)
+    monkeypatch.setattr("iterable.helpers.detect._plugins_discovered", False)
+
+
 class TestPluginRegistry:
     """Test PluginRegistry class."""
 
@@ -89,18 +101,6 @@ class TestPluginRegistry:
 class TestConvenienceFunctions:
     """Test convenience registration functions."""
 
-    def setup_method(self):
-        """Reset registry before each test."""
-        # Get fresh registry
-        registry = get_plugin_registry()
-        # Clear it (for testing)
-        registry._formats.clear()
-        registry._codecs.clear()
-        registry._database_drivers.clear()
-        registry._validation_rules.clear()
-        registry._engines.clear()
-        registry._metadata.clear()
-
     def test_register_format_function(self):
         """Test register_format convenience function."""
         register_format("testformat", "test.module", "TestFormat")
@@ -138,16 +138,6 @@ class TestConvenienceFunctions:
 
 class TestPluginDiscovery:
     """Test plugin discovery via entry points."""
-
-    def setup_method(self):
-        """Reset discovery state before each test."""
-        reset_discovery()
-        registry = get_plugin_registry()
-        registry._formats.clear()
-        registry._codecs.clear()
-        registry._database_drivers.clear()
-        registry._validation_rules.clear()
-        registry._engines.clear()
 
     def test_discover_plugins_no_entry_points(self):
         """Test discovery when no plugins are installed."""
