@@ -125,9 +125,12 @@ _LLM_METADATA: dict[str, dict[str, Any]] = {
         "doc_url": f"{_DOCS_BASE}/jsonl.md",
     },
     "parquet": {
-        "description": "Columnar binary format optimized for analytics and compression.",
+        "description": (
+            "Columnar binary format optimized for analytics and compression. "
+            "A local directory or glob pattern of files is read as one source."
+        ),
         "doc_url": f"{_DOCS_BASE}/parquet.md",
-        "limitations": ("Requires pyarrow",),
+        "limitations": ("Requires pyarrow", "Directories and glob patterns can be read from local paths, not written"),
     },
     "geoparquet": {
         "description": "GeoParquet profile preserving geometry metadata and WKB columns.",
