@@ -116,7 +116,7 @@ class _LZOBlockWriter(io.RawIOBase):
     def close(self) -> None:
         if not self.closed:
             try:
-                # Flushes this writer, so the inner file must still be open here.
+                # Flushes the last data; called after the file is closed, it would raise.
                 super().close()
             finally:
                 if self._closefd:

@@ -82,7 +82,7 @@ Coverage floors rise in reviewed stages; only Stage 1 is enforced today.
   | --- | --- | --- | --- |
   | text | `test_csv.py` + `test_jsonl.py` | 49.5% (csv 55.2%, jsonl 39.3%) | 45 |
   | columnar | `test_parquet.py` + `test_arrow.py` | 60.0% (parquet 54.0%, arrow 67.2%) | 55 |
-  | codecs | `test_codec_profiles.py`, `test_codec_close.py` and the Snappy, LZO, Brotli, LZ4 and Zstandard tests | 66.7% | 30 |
+  | codecs | `test_codec_profiles.py` and the Snappy, LZO, Brotli, LZ4 and Zstandard tests | 66.7% | 30 |
 
   Remaining families (geospatial, bio, scientific, database, lakehouse) get
   their floors from the CI artifact reports before any enforcement.
