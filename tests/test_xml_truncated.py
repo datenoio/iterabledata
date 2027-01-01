@@ -164,6 +164,9 @@ class TestReaders:
     @pytest.mark.parametrize("extra", ["<b>Warning</b>: out of memory", "\0" * 5000, "<!-- cut comment"])
     def test_text_after_the_root_element(self, fmt, tmp_path, extra):
         assert len(fmt.read(fmt.write(tmp_path, fmt.document() + extra.encode()))) == COUNT
+        # The parser does not report the text after the root element if there is another mistake.
+        document = fmt.document({1: "a & b"})
+        assert len(fmt.read(fmt.write(tmp_path, document + extra.encode()))) == COUNT
 
     def test_truncated_document_with_an_earlier_mistake(self, fmt, tmp_path):
         document = fmt.document({1: "a & b"})
@@ -230,6 +233,19 @@ def test_convert_fails_for_a_truncated_document(tmp_path):
     source = fmt.write(tmp_path, fmt.document()[:1000])
     with pytest.raises(FormatParseError, match="truncated"):
         convert(source, str(tmp_path / "out.jsonl"), iterableargs=fmt.args)
+
+
+def test_every_cut_of_a_file_with_an_element_named_as_the_root(tmp_path):
+    """lxml 4.9 reports such a cut like text after the root element."""
+    path = tmp_path / "data.xml"
+    document = b"<root>" + b"".join(b"<rec><root>%d</root></rec>" % n for n in range(5)) + b"</root>"
+    for size in range(1, len(document)):
+        path.write_bytes(document[:size])
+        with pytest.raises(FormatParseError):
+            with open_iterable(str(path), iterableargs={"tagname": "rec"}) as source:
+                list(source)
+        with open_iterable(str(path), iterableargs={"tagname": "rec", "on_error": "skip"}) as source:
+            assert len(list(source)) == document[:size].count(b"</rec>")
 
 
 class TestXMLTagname:
@@ -335,12 +351,37 @@ class TestHelpers:
             with pytest.raises(XMLBreakError):
                 parse(Slow(data[:-4]))
 
-    def test_nested_element_named_as_the_root(self):
-        """The last end tag is ``</item>``, but not that of the root element."""
-        data = b"<item><item>1</item>"
-        assert stream_count(data)[1] is not None
-        assert document_count(data)[1] is not None
-        assert stream_count(data + b"</item>")[1] is None
+    @pytest.mark.parametrize(
+        "records",
+        [
+            b"<r>1</r>",
+            b"<i><r>1</r></i>",
+            b"<r><r/></r>",
+            b"<i><r>a & b</r></i><i><r><i>1</i></r></i>",
+            b"<r><i>a &amp b</i><r><r>1</r></r></r>",
+            b"<i/><r><!-- </r> --><i><r/></i></r>",
+        ],
+    )
+    def test_elements_with_repeated_names(self, records):
+        """The last end tag can be ``</r>`` without being that of the root element."""
+        data = b"<r>" + records + b"</r>"
+        for size in range(1, len(data)):
+            with pytest.raises(XMLBreakError):
+                list(safe_iterparse(io.BytesIO(data[:size])))
+            with pytest.raises(XMLBreakError) as excinfo:
+                safe_parse(io.BytesIO(data[:size]))
+            if size > 3:
+                markup = data[:size].replace(b"<!-- </r> -->", b"").split(b"<!--")[0]
+                closed = markup.count(b"</r>") + markup.count(b"</i>") + markup.count(b"/>")
+                found = len(list(excinfo.value.root.iter("*"))) - len(excinfo.value.open_elements)
+                assert found == closed, data[:size]
+        for end in (b"", b"\n<!-- end -->", b"junk"):
+            list(safe_iterparse(io.BytesIO(data + end)))
+            safe_parse(io.BytesIO(data + end))
+
+    def test_start_events_of_a_complete_document(self):
+        events = safe_iterparse(io.BytesIO(b"<r><i>1</i></r>"), events=("start",))
+        assert [elem.tag for _event, elem in events] == ["r", "i"]
 
     def test_missing_end_tag_inside_a_complete_document(self):
         data = b"<r><i><br>1</i><i>2</i></r>"
