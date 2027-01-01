@@ -282,6 +282,7 @@ DOCUMENTS = {
     "plain": ("utf-8", "r", "".join(map(record, range(3)))),
     "unescaped ampersand": ("utf-8", "r", record(0, "a & b") + record(1) + record(2)),
     "unknown entity": ("utf-8", "r", record(0, "a&nbsp;b") + record(1) + record(2)),
+    "undeclared prefix": ("utf-8", "r", "<x:p>a</x:p>" + record(0) + record(1) + record(2)),
     "windows-1251": ("windows-1251", "Файл", "".join(record(n, "тест") for n in range(3))),
 }
 
@@ -340,6 +341,19 @@ class TestHelpers:
             count, error = parse(data[:-40])
             assert error is not None
             assert count == 19998
+
+    @pytest.mark.parametrize("mistake", ["a&nbsp;b", "<x:p>a</x:p>"])
+    @pytest.mark.parametrize("name", ["r", "i"])
+    def test_small_mistake_in_a_complete_document(self, mistake, name):
+        """Only the end of the document counts, also if nested elements have the name of the root element."""
+        data = f"<{name}><i><n>{mistake}</n></i><i><i>1</i></i></{name}>".encode()
+        count = 3 + (name == "i")
+        for end in (b"", b"\n", b"<!--" + b" <b> -" * 5 + b"-->", b"<!--" + b"x" * 70000 + b"-->", b" " * 70000):
+            assert stream_count(data + end) == (count, None)
+            safe_parse(io.BytesIO(data + end))
+        for cut in (data[:-1], data[: -len(name) - 3]):
+            assert stream_count(cut)[1] is not None
+            assert document_count(cut)[1] is not None
 
     def test_short_reads(self):
         class Slow(io.BytesIO):
