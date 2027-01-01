@@ -133,8 +133,8 @@ def _push(source):
 
 
 DOCTYPE = (
-    "<!DOCTYPE r PUBLIC \"a'b\" 'c>\"d' [<!-- ' ]> & &x; --><?p \" ]> & ?><!ENTITY co \"A ]> &#38;amp; 'B'\">"
-    '<!ENTITY base "http://x/"><!ENTITY url \'&base;y#\'><!ENTITY файл "Ф"><!ENTITY ext SYSTEM "a & b">'
+    "<!DOCTYPE r PUBLIC \"a'b\" 'c>\"d' [<!-- ' ]> & &x; --><!ENTITY co \"A ]> &#38;amp; 'B'\">"
+    '<!ENTITY base "http://x/"><!ENTITY url \'&base;y#\'><!ENTITY файл "Ф"><!ENTITY ext SYSTEM "a?b&c">'
     '<!ENTITY lt2 "&#60;"><!NOTATION g SYSTEM "g"><!ENTITY un SYSTEM "u" NDATA g>] >'
 )
 # Document type, content of the first <i>, its text; "@k=" stands for an attribute.
@@ -164,6 +164,21 @@ CASES = {
 }
 
 
+def _is_readable(data, source=io.BytesIO):
+    """Whether lxml can read a valid document without the helpers. With old versions of libxml2 it cannot always."""
+    try:
+        etree.parse(source(data))
+        list(etree.iterparse(source(data)))
+    except etree.XMLSyntaxError:
+        return False
+    return True
+
+
+def _skip_if_unreadable(data):
+    if not _is_readable(data):
+        pytest.skip("this version of libxml2 does not read the document")
+
+
 @pytest.mark.parametrize("read", [_pull, _push])
 class TestReferences:
     @pytest.mark.parametrize("encoding", ["utf-8", "utf-16-le", "utf-16-be", "windows-1251"])
@@ -181,6 +196,8 @@ class TestReferences:
             declaration = "\ufeff" + declaration
         for source in (io.BytesIO, ShortReads, ThreeBytes):
             if source is not io.BytesIO and len(document) > 10000:
+                continue
+            if not _is_readable(f"{declaration}{doctype}<r/>".encode(encoding), source):
                 continue
             first, last = read(source((declaration + document).encode(encoding)))
             assert (first.get("k") if is_attribute else element_text(first)) == text
@@ -220,10 +237,7 @@ class TestReferences:
         codec = encoding.removesuffix("-gb-2312")
         data = document.format("and").encode(codec)
         assert b"&" in data
-        try:
-            etree.fromstring(data)
-        except etree.XMLSyntaxError:
-            pytest.skip("this build of libxml2 does not support the encoding")
+        _skip_if_unreadable(data)
         assert [element_text(elem) for elem in read(io.BytesIO(data))] == ["Αあ", "a and b", "1"]
         # An unescaped "&" is left out, as before, but the records are complete.
         data = document.format("&").encode(codec)
@@ -231,7 +245,15 @@ class TestReferences:
 
     @pytest.mark.parametrize("encoding", ["utf-32-le", "utf-32-be"])
     def test_utf32_stays_as_it_is(self, read, encoding):
-        assert [elem.text for elem in read(io.BytesIO("<r><i>1 &amp; 2</i></r>".encode(encoding)))] == ["1 & 2"]
+        data = "<r><i>1 &amp; 2</i></r>".encode(encoding)
+        _skip_if_unreadable(data)
+        assert [elem.text for elem in read(io.BytesIO(data))] == ["1 & 2"]
+
+    def test_instruction_in_the_document_type(self, read):
+        data = b"<!DOCTYPE r [<?p \" ]> & ?><!ENTITY co 'A'>]><r><i k='&co;'>1</i></r>"
+        _skip_if_unreadable(data)
+        (elem,) = read(io.BytesIO(data.replace(b">1<", b"> & <")))
+        assert (elem.get("k"), elem.text) == ("A", " & ")
 
     @pytest.mark.parametrize("document", ["<!DOCTYPE r [", "<!DOCTYPE r ['", "<!DOCTYPE r [<!-- ", "&", "<", "<!"])
     def test_document_without_an_element(self, read, document):
@@ -258,7 +280,9 @@ class TestTruncated:
         start = f"<?xml version='1.0' encoding='{encoding}'?><r>{before}<i k='&x; й'>тест & 1</i><i>&&"
         document = (start + "<i>2").encode(encoding)
         line, column = start.count("\n") + 1, len((start + "<i>2").rpartition("\n")[2]) + 1
-        with pytest.raises(XMLBreakError, match=rf"line {line}, column {column}\)"):
+        # libxml2 2.9 names the position before the last character of a document in UTF-16.
+        columns = f"(?:{column}|{column - 1})" if encoding == "utf-16" else column
+        with pytest.raises(XMLBreakError, match=rf"line {line}, column {columns}\)"):
             read(io.BytesIO(document))
 
 

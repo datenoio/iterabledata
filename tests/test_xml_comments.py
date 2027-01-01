@@ -276,13 +276,11 @@ def test_records_after_a_comment_are_read(tmp_path):
     ],
 )
 def test_element_text(xml, text):
-    parser = etree.XMLParser(resolve_entities=False, recover=True)
-    assert element_text(etree.parse(io.BytesIO(xml.encode()), parser).getroot()) == text
+    assert element_text(safe_parse(io.BytesIO(xml.encode())).getroot()) == text
 
 
 def test_element_text_with_html_entities():
-    parser = etree.XMLParser(resolve_entities=False, recover=True)
-    root = etree.parse(io.BytesIO(b"<a>1&amp;nbsp;&nbsp;2&other;</a>"), parser).getroot()
+    root = safe_parse(io.BytesIO(b"<a>1&amp;nbsp;&nbsp;2&other;</a>")).getroot()
     assert element_text(root, html_entities=True) == "1&nbsp;\xa02&other;"
 
 
