@@ -2,9 +2,18 @@ import logging
 import os
 import time
 from collections.abc import Callable
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from ..base import BaseFileIterable, BaseIterable
+from ..convert.core import (
+    _atomic_write,
+    _check_staged_output,
+    _cleanup_atomic_target,
+    _close_output,
+    _overwrites_directory,
+    _prepare_atomic_target,
+)
 from ..helpers.debug import is_debug_enabled, performance_logger
 from ..types import PipelineResult, Row
 
@@ -112,6 +121,8 @@ class Pipeline:
         self.atomic = atomic
         self._original_destination_filename: str | None = None
         self._temp_file: str | None = None
+        self._staging: TemporaryDirectory | None = None
+        self._replace_directory: bool = False
         self._batch: list[Row] = []
         self._can_bulk_write: bool = False
 
@@ -145,29 +156,37 @@ class Pipeline:
         if not self.atomic:
             return
         filename = self._destination_atomic_filename()
-        if filename is None:
+        dest = self.destination
+        if filename is None or not isinstance(dest, BaseFileIterable):
             return
-        from ..convert.core import _reject_atomic_url
-
-        _reject_atomic_url(filename, "Use atomic=False, or write to a local file and upload it.")
-        self._original_destination_filename = filename
-        self._temp_file = os.path.join(
-            os.path.dirname(filename) or ".",
-            os.path.basename(filename) + ".tmp",
-        )
-        if os.path.exists(self._temp_file):
+        # "a.lance/" names the same directory; the staging directory must be next to it, not in it.
+        target = os.fspath(filename).rstrip("/" + os.sep)
+        # The open writer knows its format and mode, which the filename may not show.
+        args = {"format": dest.id(), "write_mode": getattr(dest, "write_mode", None)}
+        self._temp_file, self._staging = _prepare_atomic_target(target, True, args)
+        self._original_destination_filename = target
+        # Asked now, because the Delta writer changes its mode to "append" after the first rows.
+        self._replace_directory = _overwrites_directory(target, args)
+        was_open = getattr(dest, "fobj", None) is not None
+        if was_open:
             try:
-                os.remove(self._temp_file)
-            except Exception as e:
-                logger.warning(f"Failed to remove existing temporary file '{self._temp_file}': {e}")
-        self.destination.filename = self._temp_file
-        # Reopen with the new filename if the destination is already open.
-        if getattr(self.destination, "fobj", None) is not None:
-            try:
-                self.destination.close()
+                dest.close()
             except Exception:
                 pass
-            self.destination.open()
+        self._set_destination_path(self._temp_file)
+        # Writers with ``noopen`` create the output themselves; an empty file would be in their way.
+        if was_open or not dest.noopen:
+            dest.open()
+        elif dest.id() == "paimon" and not self.reset_iterables:
+            # The writer has opened the warehouse at the old path.
+            dest.reset()
+
+    def _set_destination_path(self, path: str | None) -> None:
+        """Change the path of the destination, also where the writer keeps a copy of it."""
+        dest: Any = self.destination
+        dest.filename = path
+        if dest.id() == "lance":
+            dest.dataset_path = path
 
     def _reset_iterables(self) -> None:
         """Reset source and destination, tolerating sources that cannot."""
@@ -263,27 +282,27 @@ class Pipeline:
             if debug:
                 raise
 
-    def _cleanup_temp_file(self) -> None:
-        """Remove the atomic temp file if it exists, tolerating failures."""
-        if self._temp_file is None or not os.path.exists(self._temp_file):
+    def _cleanup_atomic_destination(self) -> None:
+        """Restore the destination path and dispose of its staging directory."""
+        if self._staging is None:
             return
-        try:
-            os.remove(self._temp_file)
-        except Exception as cleanup_error:
-            logger.warning(f"Failed to clean up temporary file '{self._temp_file}': {cleanup_error}")
+        self._set_destination_path(self._original_destination_filename)
+        _cleanup_atomic_target(self._staging)
+        self._staging = self._temp_file = self._original_destination_filename = None
 
     def _finalize_atomic(self) -> None:
-        """Atomically move the temp file to the real destination on success."""
-        if not self.atomic or self._temp_file is None or self._original_destination_filename is None:
+        """Close the destination and move the staged output into place on success."""
+        if self._temp_file is None or self._original_destination_filename is None:
+            self._close_atomic_destination()
             return
         try:
+            # Writers flush their last rows on close; an incomplete output must not be renamed.
+            _close_output(self.destination)
+            _check_staged_output(self._temp_file)
             if os.path.exists(self._temp_file):
-                from ..convert.core import _atomic_write
-
-                _atomic_write(self._original_destination_filename, self._temp_file)
+                _atomic_write(self._original_destination_filename, self._temp_file, self._replace_directory)
         except Exception as e:
-            logger.error(f"Failed to atomically rename temporary file: {e}")
-            self._cleanup_temp_file()
+            logger.error(f"Failed to finish the atomic write: {e}")
             raise
 
     def _log_completion(self, stats: dict[str, Any], perf_debug: bool) -> None:
@@ -304,7 +323,7 @@ class Pipeline:
         try:
             self.destination.close()
         except Exception as e:
-            logger.debug("Error closing destination before atomic rename: %s", e)
+            logger.debug("Error closing destination of an atomic run: %s", e)
 
     def _run_records(self, state: dict[str, Any], stats: dict[str, Any], time_start: float, debug: bool) -> None:
         """Drive the main record loop and flush remaining records."""
@@ -327,9 +346,6 @@ class Pipeline:
 
         perf_debug = debug or is_debug_enabled()
         self._log_start(perf_debug)
-        self._setup_atomic_destination()
-        if self.reset_iterables:
-            self._reset_iterables()
 
         self._batch = []
         self._can_bulk_write = bool(
@@ -340,19 +356,22 @@ class Pipeline:
         )
 
         try:
+            self._setup_atomic_destination()
+            if self.reset_iterables:
+                self._reset_iterables()
             self._run_records(state, stats, time_start, debug)
+            time_end = time.time()
+            self._finalize_atomic()
         except Exception:
             self._close_atomic_destination()
-            self._cleanup_temp_file()
             raise
+        finally:
+            self._cleanup_atomic_destination()
 
-        time_end = time.time()
         stats["time_end"] = time_end
         stats["duration"] = time_end - time_start
 
         self._log_completion(stats, perf_debug)
-        self._close_atomic_destination()
-        self._finalize_atomic()
 
         if self.final_func is not None:
             self.final_func(stats, state)

@@ -105,6 +105,15 @@ If `True` and destination is a file, writes to a temporary file and atomically r
 
 **Note**: Atomic writes only work when destination is a file-based iterable and only on the same filesystem. If destination is a stream or in-memory object, atomic writes are skipped. Default: `False`.
 
+**Formats stored as a directory** (Delta, Lance, Zarr, Paimon) follow the rules of [`convert()`](convert.md#atomic-bool-optional): a destination that already has content raises `FileExistsError` before any record is processed, and a Delta or Lance table is replaced only when the destination was opened with `write_mode`:
+
+```python
+destination = open_iterable('output.lance', mode='w', iterableargs={'write_mode': 'overwrite'})
+pipeline(source, destination, process_func=process, atomic=True)
+```
+
+If the destination cannot be closed, `WriteError` is raised and the original stays in place.
+
 **URL destinations**: a cloud URL opened with `open_iterable('s3://...', mode='w')` is a stream, so `atomic` is skipped for it and a failed pipeline can leave a partial object. A Delta, Lance or Zarr destination that writes to a URL itself raises `ValueError` before any record is processed. To get an atomic result, write to a local file and upload it.
 
 The callback is invoked periodically during execution (every 1000 rows by default).
