@@ -22,7 +22,7 @@ The TOML implementation:
 
 Writing support:
 - Uses `tomli-w` (or `toml`) for writing
-- Writes TOML format
+- Writes TOML format when the file is closed; the records are kept in memory until then
 - Supports nested structures
 
 ### Key Features

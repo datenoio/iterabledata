@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import re
 import typing
 
 try:
@@ -12,7 +14,14 @@ except ImportError:
 from typing import Any
 
 from ..base import BaseCodec, BaseFileIterable
+from ..helpers.jsonvalues import encode_default
 from ..types import Row
+
+_PLAIN_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
+
+
+def _dumps(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, default=encode_default)
 
 
 class HOCONIterable(BaseFileIterable):
@@ -37,6 +46,8 @@ class HOCONIterable(BaseFileIterable):
         """Reset iterable"""
         super().reset()
         self.pos = 0
+        self._root: Row | None = None
+        self._array_open = False
         if self.mode == "r":
             content = self.fobj.read()
 
@@ -91,7 +102,11 @@ class HOCONIterable(BaseFileIterable):
         return row
 
     def write(self, record: Row) -> None:
-        """Write single HOCON record"""
+        """Write single HOCON record
+
+        One record becomes the root object (``key = value`` lines), written by ``close()``.
+        A second record turns the output into an array of objects.
+        """
         # Apply validation hooks if configured
         if self._validation_hooks:
             validated = self._apply_validation_hooks(record)
@@ -99,31 +114,13 @@ class HOCONIterable(BaseFileIterable):
                 return  # Don't write invalid row
             record = validated
 
-        # Convert dict to HOCON format
-        from pyhocon import ConfigTree
-
-        config = ConfigTree()
-
-        for key, value in record.items():
-            if key.startswith("_"):
-                continue  # Skip metadata keys
-            config.put(key, value)
-
-        config.as_plain_ordered_dict()
-        # Simple HOCON output (pyhocon doesn't have easy write, so we'll do basic)
-        lines = []
-        for key, value in record.items():
-            if key.startswith("_"):
-                continue
-            if isinstance(value, str):
-                lines.append(f'{key} = "{value}"')
-            else:
-                lines.append(f"{key} = {value}")
-
-        self.fobj.write("\n".join(lines) + "\n")
+        if self._root is None and not self._array_open:
+            self._root = record
+        else:
+            self._write_items([record])
 
     def write_bulk(self, records: list[Row]) -> None:
-        """Write bulk HOCON records"""
+        """Write bulk HOCON records as items of one array"""
         # Apply validation hooks if configured
         if self._validation_hooks:
             validated_records = []
@@ -133,23 +130,27 @@ class HOCONIterable(BaseFileIterable):
                     validated_records.append(validated)
             records = validated_records
 
-        # Write as array
-        self.fobj.write("[\n")
-        for i, record in enumerate(records):
-            lines = []
-            for key, value in record.items():
-                if key.startswith("_"):
-                    continue
-                if isinstance(value, str):
-                    lines.append(f'  {key} = "{value}"')
-                else:
-                    lines.append(f"  {key} = {value}")
+        self._write_items(records)
 
-            if lines:
-                self.fobj.write("  {\n")
-                self.fobj.write(",\n".join(lines))
-                self.fobj.write("\n  }")
-                if i < len(records) - 1:
-                    self.fobj.write(",")
-                self.fobj.write("\n")
-        self.fobj.write("]\n")
+    def _write_items(self, records: list[Row]) -> None:
+        """Append JSON objects, which are valid HOCON, to the array that ``close()`` completes"""
+        if self._root is not None:
+            records, self._root = [self._root, *records], None
+        for record in records:
+            self.fobj.write(",\n  " if self._array_open else "[\n  ")
+            self._array_open = True
+            self.fobj.write(_dumps({key: value for key, value in record.items() if key != "_key"}))
+
+    def close(self) -> None:
+        """Complete the output and close the file"""
+        try:
+            if self.fobj is not None and self._array_open:
+                self.fobj.write("\n]\n")
+            elif self.fobj is not None and self._root is not None:
+                for key, value in self._root.items():
+                    if key != "_key":  # Added by the reader
+                        name = key if _PLAIN_KEY.fullmatch(key) else _dumps(key)
+                        self.fobj.write(f"{name} = {_dumps(value)}\n")
+        finally:
+            self._array_open, self._root = False, None
+            super().close()

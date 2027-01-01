@@ -10,14 +10,11 @@ import pyarrow.parquet
 from ..base import DEFAULT_BULK_NUMBER, BaseCodec, BaseFileIterable
 from ..convert.batch import BatchSelection, chunk_rows, resolve_row_window, select_rows, to_pyarrow_expression
 from ..exceptions import FormatParseError, WriteError
+from ..helpers.columns import has_nested_types, records_to_table, unknown_fields_error
 from ..helpers.utils import normalize_extended_json
 from ..types import Row
 
 DEFAULT_BATCH_SIZE = 1024
-
-
-def _has_nested_types(schema: pyarrow.Schema) -> bool:
-    return any(pyarrow.types.is_nested(field.type) for field in schema)
 
 
 def fields_to_pyarrow_schema(keys):
@@ -31,6 +28,7 @@ class ParquetIterable(BaseFileIterable):
     datamode = "binary"
     supports_native_batch = True
     supports_arrow_batches = True
+    infers_columns_from_first_batch = True
 
     def __init__(
         self,
@@ -136,11 +134,6 @@ class ParquetIterable(BaseFileIterable):
         except Exception:
             return self.reader.scan_contents()
 
-    def _normalize_records_to_schema(self, records: list[Row], schema: pyarrow.Schema) -> list[dict]:
-        """Normalize records to match an existing schema field order and names."""
-        field_names = [field.name for field in schema]
-        return [{field_name: record.get(field_name) for field_name in field_names} for record in records]
-
     def _prepare_records(self, records: list[Row]) -> list[Row]:
         """Normalize record values before PyArrow schema inference."""
         return [normalize_extended_json(record) for record in records]
@@ -148,19 +141,22 @@ class ParquetIterable(BaseFileIterable):
     def _to_arrow(self, records: list[Row], schema: pyarrow.Schema | None = None) -> pyarrow.Table:
         """Convert records to Arrow once; unwrap extended JSON only when the batch needs it.
 
-        ``Table.from_pylist`` takes the columns from ``schema`` (missing keys become nulls,
-        unknown keys are dropped) or, without a schema, from the first record. A flat result
-        means the batch had no dict or list values, so ``normalize_extended_json`` would not
-        have changed it; otherwise the batch is normalized and converted again.
+        The columns come from ``schema`` (missing keys become nulls, unknown keys raise
+        ``WriteError``) or, without a schema, from all records. A flat result means the batch
+        had no dict or list values, so ``normalize_extended_json`` would not have changed it;
+        otherwise the batch is normalized and converted again.
         """
-        if schema is None or not _has_nested_types(schema):
+        if schema is None or not has_nested_types(schema):
             try:
-                table = pyarrow.Table.from_pylist(records, schema=schema)
+                table = records_to_table(records, schema, self.extra_fields, self._output_name())
             except (pyarrow.ArrowException, TypeError, ValueError):
                 table = None
-            if table is not None and not _has_nested_types(table.schema):
+            if table is not None and not has_nested_types(table.schema):
                 return table
-        return pyarrow.Table.from_pylist(self._prepare_records(records), schema=schema)
+        return records_to_table(self._prepare_records(records), schema, self.extra_fields, self._output_name())
+
+    def _output_name(self) -> str | None:
+        return getattr(self, "filename", None)
 
     def _write_records(self, records: list[Row]) -> None:
         """Write records to Parquet, aligning schema when appending to an existing file."""
@@ -176,8 +172,9 @@ class ParquetIterable(BaseFileIterable):
     def flush(self):
         """Flush all data"""
         if self.__buffer:
-            self._write_records(self.__buffer)
-            self.__buffer = []
+            # Take the rows first: a batch that cannot be converted must not fail the next one.
+            records, self.__buffer = self.__buffer, []
+            self._write_records(records)
         writer = self.writer
         # Arrow tables are only buffered once the writer (and its schema) exists.
         if self.__tables and writer is not None:
@@ -186,11 +183,15 @@ class ParquetIterable(BaseFileIterable):
 
     def close(self):
         """Close iterable"""
-        if self.mode == "w":
-            self.flush()
-        if self.writer is not None:
-            self.writer.close()
-        super().close()
+        try:
+            if self.mode == "w":
+                self.flush()
+        finally:
+            try:
+                if self.writer is not None:
+                    self.writer.close()
+            finally:
+                super().close()
 
     def _fill_pending_rows(self) -> bool:
         """Load one Arrow batch into the shared row cursor."""
@@ -321,6 +322,8 @@ class ParquetIterable(BaseFileIterable):
         # offending batch, and the converted batch is what gets written.
         try:
             table = self._to_arrow(records, self.writer.schema)
+        except WriteError:
+            raise
         except Exception as exc:
             raise WriteError(
                 f"Failed to write records aligned to the existing Parquet schema ({self.writer.schema.names}): {exc}",
@@ -347,6 +350,9 @@ class ParquetIterable(BaseFileIterable):
                 self.fobj, table.schema, compression=self.compression, use_dictionary=False
             )
         elif table.schema != self.writer.schema:
+            unknown = set(table.schema.names).difference(self.writer.schema.names)
+            if unknown and self.extra_fields != "ignore":
+                raise unknown_fields_error(unknown, self._output_name())
             try:
                 table = table.select(self.writer.schema.names).cast(self.writer.schema)
             except (pyarrow.ArrowException, KeyError, ValueError) as exc:

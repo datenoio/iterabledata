@@ -5,10 +5,13 @@ import typing
 from typing import Any
 
 from ..base import BaseCodec, BaseFileIterable
+from ..helpers.columns import check_known_fields, union_keys
 from ..types import Row
 
 
 class PGCopyIterable(BaseFileIterable):
+    infers_columns_from_first_batch = True
+
     def __init__(
         self,
         filename: str | None = None,
@@ -89,34 +92,10 @@ class PGCopyIterable(BaseFileIterable):
 
     def write(self, record: Row) -> None:
         """Write single PostgreSQL COPY record"""
-        # Apply validation hooks if configured
-        if self._validation_hooks:
-            validated = self._apply_validation_hooks(record)
-            if validated is None:  # Skipped
-                return  # Don't write invalid row
-            record = validated
-
-        if self.writer is None:
-            # Initialize writer on first write
-            self.keys = list(record.keys())
-            self.writer = csv.DictWriter(self.fobj, fieldnames=self.keys, delimiter=self.delimiter, lineterminator="\n")
-            # Write header
-            header_row = {k: k for k in self.keys}
-            self.writer.writerow(header_row)
-
-        # Convert None to NULL marker
-        row = {}
-        for key in self.keys:
-            value = record.get(key)
-            if value is None:
-                row[key] = self.null
-            else:
-                row[key] = str(value)
-
-        self.writer.writerow(row)
+        self.write_bulk([record])
 
     def write_bulk(self, records: list[Row]) -> None:
-        """Write bulk PostgreSQL COPY records"""
+        """Write bulk PostgreSQL COPY records; the first batch defines the columns"""
         # Apply validation hooks if configured
         if self._validation_hooks:
             validated_records = []
@@ -130,20 +109,11 @@ class PGCopyIterable(BaseFileIterable):
             return
 
         if self.writer is None:
-            # Initialize writer
-            self.keys = list(records[0].keys())
+            self.keys = union_keys(records)
             self.writer = csv.DictWriter(self.fobj, fieldnames=self.keys, delimiter=self.delimiter, lineterminator="\n")
-            # Write header
-            header_row = {k: k for k in self.keys}
-            self.writer.writerow(header_row)
+            self.writer.writeheader()
+        check_known_fields(records, self.keys, self.extra_fields, getattr(self, "filename", None))
 
-        # Write all records
         for record in records:
-            row = {}
-            for key in self.keys:
-                value = record.get(key)
-                if value is None:
-                    row[key] = self.null
-                else:
-                    row[key] = str(value)
-            self.writer.writerow(row)
+            values = ((key, record.get(key)) for key in self.keys)
+            self.writer.writerow({key: self.null if value is None else str(value) for key, value in values})

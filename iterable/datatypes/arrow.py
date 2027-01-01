@@ -16,6 +16,7 @@ from typing import Any
 
 from ..base import DEFAULT_BULK_NUMBER, BaseCodec, BaseFileIterable
 from ..convert.batch import BatchSelection, chunk_rows, resolve_row_window, select_rows
+from ..helpers.columns import records_to_table
 from ..types import Row
 
 DEFAULT_BATCH_SIZE = 1024
@@ -33,6 +34,7 @@ class ArrowIterable(BaseFileIterable):
     datamode = "binary"
     supports_native_batch = True
     supports_arrow_batches = True
+    infers_columns_from_first_batch = True
 
     def __init__(
         self,
@@ -74,6 +76,7 @@ class ArrowIterable(BaseFileIterable):
             self._pending_rows = deque()
         self.writer = None
         self._ipc_writer = None
+        self._ipc_schema = None
         if self.mode == "w":
             self.writer = None  # Will be created on first write
 
@@ -114,23 +117,33 @@ class ArrowIterable(BaseFileIterable):
     def flush(self):
         """Flush all data"""
         if len(self.__buffer) > 0:
-            batch = pyarrow.RecordBatch.from_pylist(self.__buffer)
+            # Take the rows first: a batch that cannot be converted must not fail the next one.
+            records, self.__buffer = self.__buffer, []
+            table = records_to_table(records, self._ipc_schema, self.extra_fields, getattr(self, "filename", None))
             # Keep a single IPC writer for the output. Re-opening a file
             # writer for every flush writes repeated IPC headers and makes
             # row-at-a-time writes needlessly expensive.
             if self._ipc_writer is None:
-                self._ipc_writer = pyarrow.ipc.new_file(self.fobj, batch.schema)
-            self._ipc_writer.write_batch(batch)
-            self.__buffer = []
+                self._open_ipc_writer(table.schema)
+            for batch in table.to_batches():
+                self._ipc_writer.write_batch(batch)
+
+    def _open_ipc_writer(self, schema: Any) -> None:
+        self._ipc_schema = schema
+        self._ipc_writer = pyarrow.ipc.new_file(self.fobj, schema)
 
     def close(self):
         """Close iterable"""
-        if self.mode == "w" and len(self.__buffer) > 0:
-            self.flush()
-        if self._ipc_writer is not None:
-            self._ipc_writer.close()
-            self._ipc_writer = None
-        super().close()
+        try:
+            if self.mode == "w" and len(self.__buffer) > 0:
+                self.flush()
+        finally:
+            try:
+                if self._ipc_writer is not None:
+                    self._ipc_writer.close()
+                    self._ipc_writer = None
+            finally:
+                super().close()
 
     def _fill_pending_rows(self) -> bool:
         """Load one record batch into the shared row cursor."""
@@ -225,5 +238,5 @@ class ArrowIterable(BaseFileIterable):
             self.flush()
         for record_batch in batch.to_batches() if isinstance(batch, pyarrow.Table) else [batch]:
             if self._ipc_writer is None:
-                self._ipc_writer = pyarrow.ipc.new_file(self.fobj, record_batch.schema)
+                self._open_ipc_writer(record_batch.schema)
             self._ipc_writer.write_batch(record_batch)

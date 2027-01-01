@@ -229,6 +229,10 @@ class BaseFileIterable(BaseIterable):
     """Basic file iterable."""
 
     datamode = "text"
+    # Writers with fixed columns: ``"raise"`` on a field outside them, or ``"ignore"`` it.
+    extra_fields: str = "raise"
+    # True when the output columns are inferred from the first batch of records.
+    infers_columns_from_first_batch = False
     # ``newline`` for text wrappers over codec streams; ``None`` is universal-newline mode.
     text_newline: str | None = None
 
@@ -713,7 +717,11 @@ class BaseFileIterable(BaseIterable):
         - For file-based sources: closes the file object
         - For codec-based sources: closes the wrapper (to flush buffers) then the codec
         - For stream-based sources: no cleanup (streams are managed externally)
+
+        Errors from a codec are ignored when reading. When writing they mean that the
+        compressed output is incomplete, so the first one is raised after the cleanup.
         """
+        failure: Exception | None = None
         if self.stype == ITERABLE_TYPE_FILE:
             if self.fobj is not None:
                 self.fobj.close()
@@ -724,19 +732,21 @@ class BaseFileIterable(BaseIterable):
             if self.fobj is not None:
                 try:
                     self.fobj.close()
-                except (OSError, ValueError, AttributeError):
+                except (OSError, ValueError, AttributeError) as e:
                     # Expected exceptions when already closed or invalid
-                    pass
+                    failure = e
                 finally:
                     self.fobj = None
             # Always close the codec to ensure proper cleanup (e.g., compression finalization)
             if self.codec is not None:
                 try:
                     self.codec.close()
-                except Exception:
-                    # Suppress exceptions during cleanup to ensure we don't mask original errors
-                    pass
+                except Exception as e:
+                    failure = failure or e
+        already_closed = getattr(self, "_closed", False)
         self._closed = True
+        if failure is not None and not already_closed and self.mode in ("w", "wb", "wr"):
+            raise failure
 
     def __iter__(self) -> typing.Iterator[Row]:
         """Iterator with optional read-ahead caching and validation hooks.
@@ -799,7 +809,13 @@ class BaseFileIterable(BaseIterable):
         exc_tb: TracebackType | None,
     ) -> None:
         """Context manager exit."""
-        self.close()
+        try:
+            self.close()
+        except Exception as e:
+            if exc_type is None:
+                raise
+            # The error raised in the ``with`` body is the one to report.
+            file_io_logger.warning(f"Error closing {getattr(self, 'filename', None)}: {e}")
         # Close error log file if we own it
         if self._error_log_owned and self._error_log_file is not None:
             try:

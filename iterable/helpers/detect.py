@@ -226,17 +226,14 @@ DUCKDB_SUPPORTED_CODECS = ["gz", "zstd", "zst"]
 def is_flat(filename: str | None = None, filetype: str | None = None) -> bool:
     """Returns True if file is flat data file"""
     if filetype is not None:
-        if filetype in FLAT_TYPES:
-            return True
-    elif filename is not None:
-        parts = filename.lower().rsplit(".", 2)
-        if len(parts) == 2:
-            if parts[1] in FLAT_TYPES:
-                return True
-        elif len(parts) > 2:
-            if parts[1] in FLAT_TYPES:
-                return True
-    return False
+        return filetype in FLAT_TYPES
+    if filename is None:
+        return False
+    # Only the file name counts: directories may contain dots too (``../data.csv``).
+    _, *extensions = os.path.basename(filename).lower().split(".")
+    if len(extensions) > 1 and extensions[-1] in _get_codec_registry():
+        extensions.pop()
+    return bool(extensions) and extensions[-1] in FLAT_TYPES
 
 
 # Extensions that map to more than one unrelated format; content decides.

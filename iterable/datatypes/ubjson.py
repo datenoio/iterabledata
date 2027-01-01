@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import typing
 
 try:
@@ -12,6 +13,7 @@ except ImportError:
 from typing import Any
 
 from ..base import BaseCodec, BaseFileIterable
+from ..exceptions import FormatParseError
 from ..types import Row
 
 
@@ -39,23 +41,22 @@ class UBJSONIterable(BaseFileIterable):
         super().reset()
         self.pos = 0
         if self.mode == "r":
+            if hasattr(self.fobj, "seek"):
+                self.fobj.seek(0)
+            data = self.fobj.read()
+            source = io.BytesIO(data)
+            items = []
             try:
-                if hasattr(self.fobj, "seek"):
-                    self.fobj.seek(0)
-                # Read all data
-                data = self.fobj.read()
-                if len(data) == 0:
-                    self.iterator = iter([])
-                else:
-                    # Decode UBJSON data
-                    self.data = ubjson.loadb(data)
-                    if isinstance(self.data, list):
-                        self.iterator = iter(self.data)
-                    else:
-                        # Single object, wrap in list
-                        self.iterator = iter([self.data])
-            except Exception:
-                self.iterator = iter([])
+                # ``write()`` stores the records as a sequence of top-level values.
+                while source.tell() < len(data):
+                    items.append(ubjson.load(source))
+            except Exception as e:
+                raise FormatParseError(
+                    format_id="ubjson", message=str(e), filename=getattr(self, "filename", None)
+                ) from e
+            # One array is a list of records; otherwise every top-level value is a record.
+            self.data = items[0] if len(items) == 1 else items
+            self.iterator = iter(self.data if isinstance(self.data, list) else [self.data])
         else:
             # Write mode - no initialization needed
             pass

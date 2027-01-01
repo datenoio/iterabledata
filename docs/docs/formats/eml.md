@@ -60,7 +60,7 @@ with open_iterable('output.eml', mode='w') as dest:
 
 ## Limitations
 
-1. **Single message**: Each file typically contains one email
+1. **Single message**: A file holds one email; writing a second record raises `WriteError` (use MBOX for several)
 2. **Email focus**: Designed for email data, not general data
 3. **Complex structure**: Email structure can be complex with multipart content
 

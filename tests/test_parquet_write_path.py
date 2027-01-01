@@ -5,7 +5,6 @@ import pytest
 pyarrow = pytest.importorskip("pyarrow")
 pq = pytest.importorskip("pyarrow.parquet")
 
-from iterable.datatypes import parquet as parquet_module  # noqa: E402
 from iterable.datatypes.parquet import ParquetIterable  # noqa: E402
 from iterable.exceptions import WriteError  # noqa: E402
 
@@ -18,31 +17,24 @@ def _read(path):
     return pq.read_table(path).to_pylist()
 
 
-class _CountingPyArrow:
-    """``pyarrow`` stand-in that records the size of every ``Table.from_pylist`` call."""
+class _CountingTable:
+    """``pyarrow.Table`` stand-in that records the size of every ``from_pylist`` call."""
 
     def __init__(self):
         self.calls = []
-        calls = self.calls
+        self._table = pyarrow.Table
 
-        class Table:
-            def __getattr__(self, name):
-                return getattr(pyarrow.Table, name)
-
-            @staticmethod
-            def from_pylist(records, *args, **kwargs):
-                calls.append(len(records))
-                return pyarrow.Table.from_pylist(records, *args, **kwargs)
-
-        self.Table = Table()
+    def from_pylist(self, records, *args, **kwargs):
+        self.calls.append(len(records))
+        return self._table.from_pylist(records, *args, **kwargs)
 
     def __getattr__(self, name):
-        return getattr(pyarrow, name)
+        return getattr(self._table, name)
 
 
 def test_each_batch_is_converted_once(tmp_path, monkeypatch):
-    counting = _CountingPyArrow()
-    monkeypatch.setattr(parquet_module, "pyarrow", counting)
+    counting = _CountingTable()
+    monkeypatch.setattr(pyarrow, "Table", counting)
     calls = counting.calls
     path = tmp_path / "out.parquet"
     with ParquetIterable(str(path), mode="w", batch_size=4) as dest:
@@ -84,6 +76,9 @@ def test_missing_and_unknown_keys_follow_the_schema(tmp_path):
     path = tmp_path / "keys.parquet"
     with ParquetIterable(str(path), mode="w", batch_size=1) as dest:
         dest.write_bulk([{"id": 1, "name": "a"}])
+        with pytest.raises(WriteError, match="extra"):
+            dest.write_bulk([{"name": "b", "extra": True}, {"id": 3}])
+        dest.extra_fields = "ignore"
         dest.write_bulk([{"name": "b", "extra": True}, {"id": 3}])
     assert _read(path) == [{"id": 1, "name": "a"}, {"id": None, "name": "b"}, {"id": 3, "name": None}]
 

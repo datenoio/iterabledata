@@ -23,7 +23,7 @@ The GeoJSON implementation:
 
 Writing support:
 - Writes GeoJSON features
-- Can write FeatureCollection or individual features
+- Writes one FeatureCollection, completed when the file is closed
 - Uses `geojson` library for validation (optional)
 
 ### Key Features

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import io
 import typing
+from collections.abc import Callable
 
 try:
     import cbor2
@@ -19,7 +21,29 @@ except ImportError:
 from typing import Any
 
 from ..base import BaseCodec, BaseFileIterable
+from ..exceptions import FormatParseError
 from ..types import Row
+
+
+def _decode_sequence(data: bytes) -> list[Any]:
+    """Decode all top-level items; ``write()`` stores the records as a CBOR sequence (RFC 8742)."""
+    source = io.BytesIO(data)
+    decode: Callable[[], Any]
+    if HAS_CBOR2:
+        try:
+            # cbor2 5.8.0 reads ahead and leaves the stream position past the decoded item.
+            decode = cbor2.CBORDecoder(source, read_size=1).decode
+        except TypeError:  # cbor2 < 5.8
+            decode = cbor2.CBORDecoder(source).decode
+    else:
+
+        def decode() -> Any:
+            return cbor.load(source)
+
+    items = []
+    while source.tell() < len(data):
+        items.append(decode())
+    return items
 
 
 class CBORIterable(BaseFileIterable):
@@ -52,41 +76,18 @@ class CBORIterable(BaseFileIterable):
         super().reset()
         self.pos = 0
         if self.mode == "r":
-            # For reading, CBOR files typically contain a single object or array
-            # We'll read the entire file and iterate over it
-            if HAS_CBOR2:
-                try:
-                    # Try to seek to beginning
-                    if hasattr(self.fobj, "seek"):
-                        self.fobj.seek(0)
-                    # Read all data
-                    data = self.fobj.read()
-                    if len(data) == 0:
-                        self.iterator = iter([])
-                    else:
-                        # Decode CBOR data
-                        self.data = cbor2.loads(data)
-                        if isinstance(self.data, list):
-                            self.iterator = iter(self.data)
-                        else:
-                            # Single object, wrap in list
-                            self.iterator = iter([self.data])
-                except Exception:
-                    # If reading fails, create empty iterator
-                    self.iterator = iter([])
-            else:
-                # cbor library doesn't have a streaming decoder, so we'll read all at once
-                try:
-                    if hasattr(self.fobj, "seek"):
-                        self.fobj.seek(0)
-                    self.data = cbor.load(self.fobj)
-                    if isinstance(self.data, list):
-                        self.iterator = iter(self.data)
-                    else:
-                        # Single object, wrap in list
-                        self.iterator = iter([self.data])
-                except Exception:
-                    self.iterator = iter([])
+            if hasattr(self.fobj, "seek"):
+                self.fobj.seek(0)
+            data = self.fobj.read()
+            try:
+                items = _decode_sequence(data)
+            except Exception as e:
+                raise FormatParseError(
+                    format_id="cbor", message=str(e), filename=getattr(self, "filename", None)
+                ) from e
+            # One array is a list of records; otherwise every top-level item is a record.
+            self.data = items[0] if len(items) == 1 else items
+            self.iterator = iter(self.data if isinstance(self.data, list) else [self.data])
         else:
             # Write mode - no initialization needed
             pass

@@ -5,6 +5,7 @@ import typing
 from typing import Any
 
 from ..base import BaseCodec, BaseFileIterable
+from ..exceptions import WriteError
 from ..types import Row
 
 
@@ -120,6 +121,10 @@ class MHTMLIterable(BaseFileIterable):
                 return  # Don't write invalid row
             record = validated
 
+        if self.pos:
+            raise self._single_record_error()
+        self.pos += 1
+
         # Create multipart/related message
         msg = email.message.EmailMessage()
         msg["From"] = record.get("from", "mhtml@example.com")
@@ -144,7 +149,15 @@ class MHTMLIterable(BaseFileIterable):
             self.fobj.write(msg.as_string())
 
     def write_bulk(self, records: list[Row]) -> None:
-        """Write bulk MHTML records"""
-        # MHTML typically contains one document, so write the first one
+        """Write one MHTML record; the file cannot hold more"""
+        if len(records) > 1:
+            raise self._single_record_error()
         if records:
             self.write(records[0])
+
+    def _single_record_error(self) -> WriteError:
+        return WriteError(
+            "MHTML files hold one document; write each record to its own file",
+            filename=getattr(self, "filename", None),
+            error_code="SINGLE_RECORD_FORMAT",
+        )

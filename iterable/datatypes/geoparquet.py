@@ -8,6 +8,7 @@ import pyarrow
 
 from ..base import DEFAULT_BULK_NUMBER
 from ..exceptions import FormatParseError
+from ..helpers.columns import records_to_table
 from ..helpers.geo import (
     DEFAULT_GEOMETRY_COLUMN,
     build_geo_metadata,
@@ -157,12 +158,11 @@ class GeoParquetIterable(ParquetIterable):
     def _write_records(self, records: list[dict[str, Any]]) -> None:
         records = self._prepare_records(records)
         if self.writer is None:
-            table = pyarrow.Table.from_pylist(records)
+            table = records_to_table(records)
             table = table.replace_schema_metadata(self._geo_schema_metadata(table.schema.metadata))
             self.writer = pyarrow.parquet.ParquetWriter(
                 self.fobj, table.schema, compression=self.compression, use_dictionary=False
             )
         else:
-            normalized = self._normalize_records_to_schema(records, self.writer.schema)
-            table = pyarrow.Table.from_pylist(normalized, schema=self.writer.schema)
+            table = records_to_table(records, self.writer.schema, self.extra_fields, self._output_name())
         self.writer.write_table(table)

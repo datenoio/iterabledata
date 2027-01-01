@@ -19,6 +19,7 @@ except ImportError:
 from typing import Any
 
 from ..base import BaseCodec, BaseFileIterable
+from ..exceptions import FormatParseError
 from ..types import Row
 
 
@@ -47,58 +48,29 @@ class EDNIterable(BaseFileIterable):
         if self.mode == "r":
             content = self.fobj.read()
 
-            if HAS_EDN_FORMAT:
-                # edn_format library
-                try:
-                    data = edn_format.loads(content)
-                    if isinstance(data, list):
-                        self.items = data
-                    elif isinstance(data, dict):
-                        self.items = [data]
-                    else:
-                        self.items = [{"value": data}]
-                except Exception:
-                    # Try parsing multiple EDN values
-                    self.items = []
-                    for line in content.split("\n"):
-                        line = line.strip()
-                        if line:
-                            try:
-                                item = edn_format.loads(line)
-                                if isinstance(item, dict):
-                                    self.items.append(item)
-                                else:
-                                    self.items.append({"value": item})
-                            except Exception:
-                                pass
+            values = self._parse(content)
+            if len(values) == 1 and isinstance(values[0], list):
+                self.items = values[0]
             else:
-                # pyedn library
-                try:
-                    data = pyedn.read(content)
-                    if isinstance(data, list):
-                        self.items = data
-                    elif isinstance(data, dict):
-                        self.items = [data]
-                    else:
-                        self.items = [{"value": data}]
-                except Exception:
-                    # Try parsing multiple EDN values
-                    self.items = []
-                    for line in content.split("\n"):
-                        line = line.strip()
-                        if line:
-                            try:
-                                item = pyedn.read(line)
-                                if isinstance(item, dict):
-                                    self.items.append(item)
-                                else:
-                                    self.items.append({"value": item})
-                            except Exception:
-                                pass
+                self.items = [value if isinstance(value, dict) else {"value": value} for value in values]
 
             self.iterator = iter(self.items)
         else:
             self.items = []
+
+    def _parse(self, content: str) -> list[Any]:
+        """Return the top-level values of the document; ``write()`` puts one record on each line"""
+        if not content.strip():
+            return []
+        try:
+            if HAS_EDN_FORMAT:
+                return list(edn_format.loads_all(content))
+            try:
+                return [pyedn.read(content)]
+            except Exception:
+                return [pyedn.read(line) for line in content.split("\n") if line.strip()]
+        except Exception as e:
+            raise FormatParseError(format_id="edn", message=str(e), filename=getattr(self, "filename", None)) from e
 
     @staticmethod
     def id() -> str:

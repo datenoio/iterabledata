@@ -69,6 +69,8 @@ class GeoJSONIterable(BaseFileIterable):
         self._streaming = False
         self._parser = None
         self._items_buffer = []
+        self._collection_open = False
+        self._feature_separator = ""
         if self.mode == "r":
             # Determine if we should use streaming parser
             if self._should_use_streaming():
@@ -216,6 +218,10 @@ class GeoJSONIterable(BaseFileIterable):
                 return  # Don't write invalid row
             record = validated
 
+        if self._collection_open:
+            self._write_features([record])
+            return
+
         # Ensure it's a valid GeoJSON feature
         if "type" not in record:
             record["type"] = "Feature"
@@ -237,11 +243,24 @@ class GeoJSONIterable(BaseFileIterable):
                     validated_records.append(validated)
             records = validated_records
 
-        # Write as FeatureCollection
-        if HAS_GEOJSON:
-            features = [geojson.Feature(**r) for r in records]
-            fc = geojson.FeatureCollection(features)
-            geojson.dump(fc, self.fobj, ensure_ascii=False, default=encode_default)
-        else:
-            fc = {"type": "FeatureCollection", "features": records}
-            json.dump(fc, self.fobj, ensure_ascii=False, default=encode_default)
+        self._write_features(records)
+
+    def _write_features(self, records: list[Row]) -> None:
+        """Append features to the one FeatureCollection of the file, which ``close()`` completes"""
+        if not self._collection_open:
+            self.fobj.write('{"type": "FeatureCollection", "features": [')
+            self._collection_open = True
+        for record in records:
+            self.fobj.write(self._feature_separator)
+            self._feature_separator = ", "
+            if HAS_GEOJSON:
+                geojson.dump(geojson.Feature(**record), self.fobj, ensure_ascii=False, default=encode_default)
+            else:
+                json.dump(record, self.fobj, ensure_ascii=False, default=encode_default)
+
+    def close(self) -> None:
+        """Complete the FeatureCollection and close the file"""
+        if self._collection_open and self.fobj is not None:
+            self._collection_open = False
+            self.fobj.write("]}")
+        super().close()

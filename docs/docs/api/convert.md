@@ -108,7 +108,10 @@ Raise when the requested native path or selection is unsupported. Default: `Fals
 
 ### `scan_limit` (int, optional)
 
-Number of records to scan for schema detection when converting to flat formats (CSV, Parquet, etc.). Default: `1000`.
+Number of records to scan for schema detection. Default: `1000`.
+
+- Flat formats (CSV, XLSX, SQLite, DuckDB, Avro, Delta, ...) take their columns from these records.
+- Parquet, Arrow and ORC take their columns from the first batch written. That batch has at least `scan_limit` records, also when `batch_size` is smaller, unless `on_write_error="skip"` is set.
 
 ### `batch_size` (int, optional)
 
@@ -126,11 +129,15 @@ Without `is_flatten`, flat outputs (CSV, TSV, XLSX, ...) get one dot-notation co
 
 ### `extra_fields` (str, optional)
 
-For flat outputs, what to do with a field that was not seen in the first `scan_limit` rows (and is therefore missing from the header): `"raise"` raises `WriteError` naming the field; `"ignore"` drops the field and writes the row. Default: `"raise"`.
+What to do with a field that is not in the output columns, because it was not seen in the first `scan_limit` rows (flat outputs) or in the first batch (Parquet, Arrow and ORC, including members of nested structures): `"raise"` raises `WriteError` naming the field; `"ignore"` drops the field and writes the row. Default: `"raise"`.
+
+Writers opened with `open_iterable()` take the same option in `iterableargs`. SQLite and DuckDB writers opened that way add a column for a new field instead.
 
 ### `on_write_error` (str, optional)
 
 `"raise"` raises `WriteError` with the failing batch's row range when the destination cannot write a batch. `"skip"` records the error in `errors`, adds the batch size to `rows_skipped` and continues. Default: `"raise"`.
+
+An output that cannot be finished when it is closed raises `WriteError` with both values, because the file is incomplete.
 
 ### `use_totals` (bool, optional)
 
@@ -153,6 +160,8 @@ If `True`, displays a progress bar using `tqdm` (if available). Ignored if `sile
 ### `atomic` (bool, optional)
 
 If `True`, writes to a temporary file and atomically renames it to the destination upon successful completion. This ensures output files are never left in a partially written state, which is important for production environments. If the conversion fails or is interrupted, the original destination file (if it existed) remains unchanged and the temporary file is cleaned up.
+
+The destination may be the source file only with `atomic=True`. Without it `convert()` raises `ValueError`, because opening the destination would empty the source.
 
 **Note**: Atomic writes only work on the same filesystem. If source and destination are on different filesystems, use `atomic=False` or handle the error appropriately. Default: `False`.
 
@@ -392,7 +401,7 @@ convert(
 ## How It Works
 
 1. **Format Detection**: Automatically detects input and output formats from file extensions
-2. **Schema Extraction**: For flat output formats, scans the first `scan_limit` records to extract schema
+2. **Schema Extraction**: For flat output formats, scans the first `scan_limit` records to extract schema; Parquet, Arrow and ORC use all fields of the first batch
 3. **Batch Processing**: Processes data in batches of `batch_size` records for efficiency
 4. **Compression Handling**: Automatically handles compression for both input and output files
 
@@ -424,14 +433,15 @@ except Exception as e:
 ### Common Errors
 
 - **FileNotFoundError**: Input file doesn't exist or path is incorrect
-- **ValueError**: Format not supported, schema mismatch, or invalid parameters
+- **ValueError**: Format not supported, invalid parameters, or source and destination are the same file
+- **WriteError**: A row has a field outside the output columns, a value does not fit its column, or the output cannot be finished
 - **MemoryError**: Batch size too large or file too large for available memory
 - **PermissionError**: Insufficient permissions to read input or write output file
 
 ## Limitations
 
 - **Flat formats**: When converting to flat formats (CSV, Parquet), nested structures must be flattened (use `is_flatten=True`)
-- **Schema detection**: For flat formats, schema is extracted from the first `scan_limit` records - ensure first records are representative
+- **Schema detection**: Output columns come from the first `scan_limit` records (flat formats) or the first batch (Parquet, Arrow, ORC). A later new field raises `WriteError` unless `extra_fields="ignore"`
 - **Memory usage**: Large `batch_size` values use more memory - adjust based on available memory
 - **Format compatibility**: Some format conversions may lose data (e.g., nested structures to CSV)
 
@@ -447,7 +457,7 @@ except Exception as e:
 ### Data Loss or Incorrect Results
 
 - **Nested data**: Use `is_flatten=True` when converting nested formats to flat formats
-- **Schema issues**: Increase `scan_limit` if first records don't represent full schema
+- **Schema issues**: Increase `scan_limit` if `WriteError` names a field or value that first appears later in the file
 - **Encoding issues**: Specify encoding in `iterableargs` for text files
 - **Type conversion**: Some formats may not preserve all data types exactly
 
@@ -523,6 +533,8 @@ If `None`, uses `to_ext` or keeps original name.
 #### `to_ext` (str, optional)
 
 Target file extension (e.g., `'parquet'`). Used if `pattern` is `None`. Extension replacement removes all existing extensions and adds the new one. Either `pattern` or `to_ext` must be specified.
+
+Two sources that would be written to one output (`a.csv` and `a.jsonl` with `to_ext='parquet'`), or an output that is another source file, raise `ValueError` before anything is written. Use a pattern that keeps the names apart, such as `'{name}.parquet'`.
 
 #### `atomic` (bool, optional)
 

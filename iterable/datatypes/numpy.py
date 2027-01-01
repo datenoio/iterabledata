@@ -265,6 +265,19 @@ class NumPyIterable(BaseFileIterable):
             raise ValueError(f"Column {name!r} out of range for {num_cols} columns")
         return index
 
+    def _number(self, value: Any, field: str, index: int) -> float:
+        """Convert a value for the float array: a missing value is NaN, text raises ``WriteError``"""
+        if value is None:
+            return float("nan")
+        try:
+            return float(value)
+        except (ValueError, TypeError) as e:
+            raise WriteError(
+                f"NumPy arrays hold numbers only: row {index + 1}, field {field!r} is {value!r}",
+                filename=getattr(self, "filename", None),
+                error_code="INVALID_VALUE",
+            ) from e
+
     def write_batch(self, records: list[Row]) -> None:
         """Native batch writer hook used by columnar conversion."""
         self.write_bulk(records)
@@ -313,11 +326,7 @@ class NumPyIterable(BaseFileIterable):
 
                 for i, record in enumerate(self.rows_written):
                     for j, key in enumerate(sorted_keys):
-                        value = record.get(key, 0)
-                        try:
-                            array_data[i, j] = float(value)
-                        except (ValueError, TypeError):
-                            array_data[i, j] = 0.0
+                        array_data[i, j] = self._number(record.get(key), key, i)
 
                 # Save array
                 if self.filename.lower().endswith(".npz"):
@@ -329,7 +338,7 @@ class NumPyIterable(BaseFileIterable):
                     np.save(self.filename, array_data)
             else:
                 # Single value per record (1D array)
-                array_data = np.array([float(r) if isinstance(r, (int, float)) else 0.0 for r in self.rows_written])
+                array_data = np.array([self._number(r, "value", i) for i, r in enumerate(self.rows_written)])
                 if self.filename.lower().endswith(".npz"):
                     array_name = self.array_name if self.array_name else "data"
                     np.savez_compressed(self.filename, **{array_name: array_data})

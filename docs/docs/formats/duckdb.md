@@ -27,7 +27,8 @@ Writing support:
 - Creates tables automatically if they don't exist
 - Inserts records into specified table
 - Supports bulk inserts for better performance
-- Columns stored as VARCHAR (flexible type handling)
+- Column types come from the values: BOOLEAN, BIGINT, DOUBLE, otherwise VARCHAR; a type is widened when later values need it
+- Adds a column for a field that first appears later (`convert()` fixes the columns after `scan_limit` rows, see [`extra_fields`](/api/convert))
 - Auto-commits transactions
 
 ### Key Features
@@ -157,9 +158,9 @@ except Exception as e:
 ## Limitations
 
 1. **File path required**: Requires filename, not stream
-2. **Type storage**: All columns stored as VARCHAR (DuckDB handles type inference)
+2. **Existing tables**: The column types of a table that already exists are not changed, so DuckDB rounds 2.5 in its BIGINT columns
 3. **Flat data only**: Only supports tabular data
-4. **No schema definition**: Tables created with VARCHAR columns only
+4. **No schema definition**: Column types are inferred and cannot be given
 5. **Single file**: DuckDB is a single-file database
 6. **DuckDB dependency**: Requires `duckdb` Python package
 

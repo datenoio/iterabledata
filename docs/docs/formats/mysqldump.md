@@ -25,6 +25,8 @@ The MySQL Dump implementation:
 Writing support:
 - Emits `INSERT INTO` statements
 - Set `_table` on each record to choose the table name
+- All rows of a table get the same columns: the fields of its first batch, with `NULL` for missing ones
+- A later new field raises `WriteError`; `extra_fields="ignore"` drops it
 
 ### Key Features
 

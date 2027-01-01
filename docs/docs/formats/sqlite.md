@@ -27,6 +27,7 @@ Writing support:
 - Inserts records into specified table
 - Supports bulk inserts
 - All columns stored as TEXT (type conversion handled by SQLite)
+- Adds a column for a field that first appears later (`convert()` fixes the columns after `scan_limit` rows, see [`extra_fields`](/api/convert))
 
 ### Key Features
 

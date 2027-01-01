@@ -23,6 +23,7 @@ except ImportError:
 
 from ..base import DEFAULT_BULK_NUMBER, BaseCodec, BaseFileIterable
 from ..convert.batch import BatchSelection, chunk_rows, resolve_row_window, select_rows, to_pyarrow_expression
+from ..helpers.columns import check_known_fields, records_to_table, union_keys
 from ..types import Row
 
 DEFAULT_BATCH_SIZE = 1024
@@ -82,6 +83,7 @@ class ORCIterable(BaseFileIterable):
 
     datamode = "binary"
     supports_native_batch = False
+    infers_columns_from_first_batch = True
 
     def __init__(
         self,
@@ -158,7 +160,7 @@ class ORCIterable(BaseFileIterable):
         self._arrow_writer = None
         self._arrow_buffer = []
         # When writing without an explicit schema or field list, defer writer
-        # creation until the first record is written and infer the field names
+        # creation until the first batch is written and infer the field names
         # from it. This mirrors columnar writers (e.g. Parquet) that derive the
         # schema from the data and avoids requiring callers to pass ``keys``.
         self._writer_pending = False
@@ -208,14 +210,14 @@ class ORCIterable(BaseFileIterable):
         self._arrow_schema = schema
         self._writer_pending = False
 
-    def _ensure_writer(self, record: Row) -> None:
-        """Lazily create the writer, inferring field names from the first record."""
+    def _ensure_writer(self, records: list[Row]) -> None:
+        """Lazily create the writer, inferring field names from the first batch."""
         if self._writer_pending:
             if self.backend == "pyarrow":
                 # Defer schema inference to the first flush so null-only
                 # columns in the first record do not freeze a null type.
                 return
-            self.keys = list(record.keys())
+            self.keys = union_keys(records)
             self._create_writer()
 
     @staticmethod
@@ -243,14 +245,18 @@ class ORCIterable(BaseFileIterable):
 
     def close(self):
         """Close iterable"""
-        if self.mode == "w" and self.backend == "pyarrow":
-            self.flush()
-        if self.writer is not None:
-            self.writer.close()
-        if self._arrow_writer is not None:
-            self._arrow_writer.close()
-            self._arrow_writer = None
-        super().close()
+        try:
+            if self.mode == "w" and self.backend == "pyarrow":
+                self.flush()
+        finally:
+            try:
+                if self.writer is not None:
+                    self.writer.close()
+                if self._arrow_writer is not None:
+                    self._arrow_writer.close()
+                    self._arrow_writer = None
+            finally:
+                super().close()
 
     def _fill_pending_rows(self) -> bool:
         """Load the next ORC stripe into the shared row cursor (pyarrow backend)."""
@@ -371,13 +377,25 @@ class ORCIterable(BaseFileIterable):
             return
         if not self._arrow_buffer:
             return
-        table = pyarrow.Table.from_pylist([dict(record) for record in self._arrow_buffer])
+        # Take the rows first: a batch that cannot be converted must not fail the next one.
+        records, self._arrow_buffer = [dict(record) for record in self._arrow_buffer], []
         if self._arrow_writer is None:
+            table = records_to_table(records)
             self._create_arrow_writer(table.schema)
-        elif table.schema != self._arrow_schema:
-            table = table.cast(self._arrow_schema)
+        else:
+            schema = self._arrow_schema
+            try:
+                table = records_to_table(records, schema, self.extra_fields, getattr(self, "filename", None))
+            except (pyarrow.ArrowException, TypeError):
+                # Values of another type, e.g. numbers in a text column. A cast to boolean would lose them.
+                table = records_to_table([{name: r.get(name) for name in schema.names} for r in records])
+                if any(
+                    pyarrow.types.is_boolean(new.type) and new != old
+                    for old, new in zip(table.schema, schema, strict=True)
+                ):
+                    raise
+                table = table.cast(schema)
         self._arrow_writer.write(table)
-        self._arrow_buffer = []
 
     def write_bulk(self, records: list[Row]) -> None:
         """Write bulk records"""
@@ -392,13 +410,17 @@ class ORCIterable(BaseFileIterable):
 
         if not records:
             return
-        self._ensure_writer(records[0])
+        self._ensure_writer(records)
         if self.backend == "pyarrow":
             self._arrow_buffer.extend(records)
             if len(self._arrow_buffer) >= self.batch_size:
                 self.flush()
             return
-        self.writer.writerows(records)
+        fields = self.keys if self.schema is None else [column.split(":", 1)[0] for column in self.schema]
+        check_known_fields(records, fields, self.extra_fields, getattr(self, "filename", None))
+        # pyorc raises KeyError for a record without one of the fields.
+        known = set(fields)
+        self.writer.writerows(r if r.keys() == known else {name: r.get(name) for name in fields} for r in records)
 
     def write_batch(self, records: list[Row]) -> None:
         """Native batch writer hook used by columnar conversion."""

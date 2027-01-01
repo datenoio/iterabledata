@@ -2,6 +2,7 @@ import glob
 import json
 import logging
 import os
+import sys
 import time
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -28,6 +29,7 @@ DEFAULT_HEADERS_DETECT_LIMIT = 1000
 DEFAULT_PROGRESS_INTERVAL = 1000  # Call progress callback every N rows
 EXTRA_FIELDS_POLICIES = ("raise", "ignore")
 WRITE_ERROR_POLICIES = ("raise", "skip")
+DATABASE_FILE_EXTENSIONS = (".db", ".sqlite", ".ddb", ".duckdb")
 
 
 def _atomic_write(target_file: str, temp_file: str) -> None:
@@ -68,6 +70,46 @@ def _prepare_atomic_target(tofile: str, atomic: bool) -> tuple[str, str | None]:
         except Exception as e:
             logging.warning(f"Failed to remove existing temporary file '{temp_file}': {e}")
     return temp_file, temp_file
+
+
+def _is_same_file(fromfile: str, tofile: str) -> bool:
+    """Whether both names lead to one existing file or directory (URLs are compared as text)."""
+    if "://" in str(fromfile) or "://" in str(tofile):
+        return str(fromfile) == str(tofile)
+    try:
+        return os.path.samefile(fromfile, tofile)
+    except OSError:  # One of them does not exist
+        return False
+
+
+def _check_not_source(fromfile: str, tofile: str, atomic: bool, toiterableargs: IterableArgs) -> None:
+    """Refuse to open the source for writing, which would truncate it before it is read.
+
+    An atomic conversion writes another file first. A database file keeps its tables, so a
+    conversion into another, named table is safe too.
+    """
+    if atomic or not _is_same_file(fromfile, tofile):
+        return
+    if toiterableargs.get("table") and str(tofile).lower().endswith(DATABASE_FILE_EXTENSIONS):
+        return
+    raise ValueError(
+        f"Source and destination are the same file: '{tofile}'. Writing would destroy the source before it is "
+        "read; choose another destination or pass atomic=True to replace the file after the conversion."
+    )
+
+
+def _close_output(it: Any) -> None:
+    """Close the destination; a failure means that the output is incomplete, so it is raised."""
+    try:
+        it.close()
+    except WriteError:
+        raise
+    except Exception as e:
+        raise WriteError(
+            f"Failed to finish the output: {e}",
+            filename=getattr(it, "filename", None),
+            error_code="OUTPUT_CLOSE_FAILED",
+        ) from e
 
 
 def _close_quietly(it: Any, err_msg: str, errors: list[Exception]) -> None:
@@ -240,6 +282,9 @@ def _flush_batch(it_out: Any, batch: list[Any], metrics: _ConvertMetrics, first_
     """Write one batch; raise ``WriteError`` on failure unless ``on_write_error="skip"``."""
     try:
         it_out.write_bulk(batch)
+        if on_write_error == "skip" and callable(getattr(it_out, "flush", None)):
+            # A buffered batch would fail later, when it can no longer be told apart and skipped.
+            it_out.flush()
         metrics.rows_written += len(batch)
     except Exception as e:
         last_row = first_row + len(batch) - 1
@@ -300,6 +345,7 @@ def _run_write_loop(
     *,
     policy: _RowPolicy,
     batch_size: int,
+    first_batch_size: int,
     progress_interval: int,
     metrics: _ConvertMetrics,
     it_in: Any,
@@ -310,15 +356,17 @@ def _run_write_loop(
     batch: list[Any] = []
     key_set = frozenset(keys)
     shape = policy.is_flat_output or policy.is_flatten
+    limit = first_batch_size
     n = 0
     for row in it:
         n += 1
         metrics.rows_read = n
         batch.append(_shape_row(row, keys, key_set, policy, n) if shape else row)
 
-        if n % batch_size == 0:
+        if len(batch) >= limit:
             _flush_batch(it_out, batch, metrics, n - len(batch) + 1, policy.on_write_error)
             batch = []
+            limit = batch_size
 
         if n % progress_interval == 0:
             _report_progress(progress, metrics, it_in, use_totals)
@@ -467,6 +515,7 @@ def _run_row_conversion(
     should_show_progress: bool,
     policy: _RowPolicy,
     batch_size: int,
+    first_batch_size: int,
 ) -> None:
     """Run the row/bulk write loop, applying a row-wise selection when requested."""
     it = _wrap_progress_iter(it_in, use_totals, should_show_progress, metrics)
@@ -480,6 +529,7 @@ def _run_row_conversion(
         keys,
         policy=policy,
         batch_size=batch_size,
+        first_batch_size=first_batch_size,
         progress_interval=progress_interval,
         metrics=metrics,
         it_in=it_in,
@@ -501,6 +551,7 @@ def _run_native_with_row_fallback(
     should_show_progress: bool,
     policy: _RowPolicy,
     batch_size: int,
+    first_batch_size: int,
     strict_native: bool,
 ) -> None:
     """Run the native batch loop, falling back to the row path when unsupported."""
@@ -533,6 +584,7 @@ def _run_native_with_row_fallback(
             should_show_progress,
             policy,
             batch_size,
+            first_batch_size,
         )
 
 
@@ -592,7 +644,9 @@ def convert(
                      and database-specific parameters (e.g., 'query', 'database', 'collection').
         toiterableargs: Format-specific arguments for writing the destination file
                        (e.g., {'delimiter': '|', 'quotechar': "'", 'page': 0})
-        scan_limit: Number of records to scan for schema detection (for flat formats)
+        scan_limit: Number of records to scan for schema detection (for flat formats). Columnar
+                    outputs (Parquet, Arrow, ORC, ...) take their columns from the first batch,
+                    which has at least this many records.
         batch_size: Number of records to process in each batch
         silent: If False, shows progress bars during conversion
         is_flatten: If True, flattens nested structures with ``make_flat`` (nested values become
@@ -614,9 +668,10 @@ def convert(
                           advertise the protocol; otherwise the row/bulk path is used.
         selection: Optional columns, row range, slice, or backend predicate request.
         strict_native: Raise when the requested native path or selection is unsupported.
-        extra_fields: For flat outputs, what to do with a field that was not seen in the
-                      first ``scan_limit`` rows: ``"raise"`` (default) raises ``WriteError``,
-                      ``"ignore"`` drops the field and writes the row.
+        extra_fields: What to do with a field that was not seen in the first ``scan_limit`` rows
+                      (flat outputs) or in the first batch (columnar outputs): ``"raise"``
+                      (default) raises ``WriteError``, ``"ignore"`` drops the field and writes
+                      the row.
         on_write_error: ``"raise"`` (default) raises ``WriteError`` when a batch cannot be
                         written; ``"skip"`` records the error, counts the batch in
                         ``rows_skipped`` and continues.
@@ -630,9 +685,11 @@ def convert(
 
     Raises:
         FileNotFoundError: If source file doesn't exist
-        ValueError: If scan_limit, batch_size, extra_fields or on_write_error are invalid
-        WriteError: If a batch cannot be written (unless on_write_error="skip") or a flat-output
-                    row has fields outside the header (unless extra_fields="ignore")
+        ValueError: If scan_limit, batch_size, extra_fields or on_write_error are invalid, or
+                    the destination is the source file (unless atomic=True)
+        WriteError: If a batch cannot be written (unless on_write_error="skip"), a row has fields
+                    outside the output columns (unless extra_fields="ignore") or the output
+                    cannot be finished
         OSError: If atomic write fails (e.g., cross-filesystem rename)
         Exception: Various exceptions from file I/O operations
 
@@ -672,6 +729,8 @@ def convert(
     if on_write_error not in WRITE_ERROR_POLICIES:
         raise ValueError(f"on_write_error must be one of {WRITE_ERROR_POLICIES}, got {on_write_error!r}")
 
+    _check_not_source(fromfile, tofile, atomic, toiterableargs)
+
     metrics = _ConvertMetrics(start_time=time.time())
     should_show_progress = show_progress and not silent and TQDM_AVAILABLE
 
@@ -690,7 +749,7 @@ def convert(
 
     try:
         it_in = reopen_source()
-        is_flat_output = is_flat(tofile)
+        is_flat_output = is_flat(tofile, filetype=toiterableargs.get("format"))
         native_requested = use_native_batch or selection is not None
         batch_selection = BatchSelection.from_value(selection)
 
@@ -707,6 +766,12 @@ def convert(
 
         args = _build_output_args(tofile, actual_tofile, is_flat_output, keys, toiterableargs)
         it_out = open_iterable(actual_tofile, mode="w", codecargs=dict(tocodecargs or {}), iterableargs=args)
+        it_out.extra_fields = extra_fields
+        # Writers that take their columns from the first batch get at least the rows of the schema
+        # scan. With on_write_error="skip" a batch is what one bad value costs, so it stays as asked.
+        first_batch_size = batch_size
+        if on_write_error != "skip" and getattr(it_out, "infers_columns_from_first_batch", False):
+            first_batch_size = max(batch_size, scan_limit or 0)
 
         logging.debug("Converting data")
         native_eligible = _check_native_eligibility(it_in, it_out, native_requested, is_flatten, strict_native)
@@ -734,6 +799,7 @@ def convert(
                 should_show_progress,
                 policy,
                 batch_size,
+                first_batch_size,
                 strict_native,
             )
         else:
@@ -750,12 +816,17 @@ def convert(
                 should_show_progress,
                 policy,
                 batch_size,
+                first_batch_size,
             )
 
         _report_progress(progress, metrics, it_in, use_totals)
-        # Windows cannot replace a file that still has an open handle.
-        _close_quietly(it_out, "Error closing output file", metrics.errors)
-        it_out = None
+        # Windows cannot replace a file that still has an open handle; with the same path as
+        # source and destination this includes the source.
+        output, it_out = it_out, None
+        _close_output(output)
+        if atomic:
+            _close_quietly(it_in, "Error closing input file", metrics.errors)
+            it_in = None
         _finalize_atomic_write(tofile, temp_file, metrics)
 
     except Exception as e:
@@ -1038,6 +1109,28 @@ def _run_sequential_bulk(
             _record_file_result(metrics, source_file, dest_file, None, e)
 
 
+def _path_key(path: str) -> str:
+    """Key under which two paths name the same file on this platform."""
+    key = os.path.normcase(os.path.realpath(path))
+    return key.casefold() if sys.platform == "darwin" else key
+
+
+def _check_output_collisions(dest_files: dict[str, str]) -> None:
+    """Raise before any file is written when an output would overwrite another output or a source."""
+    sources = {_path_key(source): source for source in dest_files}
+    outputs: dict[str, str] = {}
+    for source, output in dest_files.items():
+        key = _path_key(output)
+        if key in outputs:
+            raise ValueError(
+                f"'{outputs[key]}' and '{source}' would both be written to '{output}'. "
+                "Use a pattern that keeps the names apart, e.g. pattern='{name}.parquet'."
+            )
+        if sources.get(key, source) != source:
+            raise ValueError(f"The output for '{source}' would overwrite the source file '{sources[key]}'.")
+        outputs[key] = source
+
+
 def _ensure_dest_dir(dest: str) -> None:
     """Create the destination directory, failing if it exists as a file."""
     dest_path = Path(dest)
@@ -1127,7 +1220,8 @@ def bulk_convert(
         BulkConversionResult: Object containing aggregated metrics and per-file results
 
     Raises:
-        ValueError: If both pattern and to_ext are None, or if dest is not a directory
+        ValueError: If both pattern and to_ext are None, if dest is not a directory, or if an
+                    output would overwrite another output or a source file (nothing is written)
         OSError: If output directory cannot be created
 
     Examples:
@@ -1172,6 +1266,8 @@ def bulk_convert(
             errors=[],
         )
 
+    dest_files = {f: _generate_output_filename(f, dest, pattern, to_ext) for f in source_files}
+    _check_output_collisions(dest_files)
     _ensure_dest_dir(dest)
 
     metrics = _BulkMetrics(start_time=time.time(), total_files=len(source_files))
@@ -1189,7 +1285,6 @@ def bulk_convert(
         selection=selection,
         strict_native=strict_native,
     )
-    dest_files = {f: _generate_output_filename(f, dest, pattern, to_ext) for f in source_files}
     tasks = [(f, dest_files[f], convert_kwargs) for f in source_files]
 
     if parallel:

@@ -20,6 +20,7 @@ from typing import Any
 
 from ..base import BaseCodec, BaseFileIterable
 from ..exceptions import ReadError
+from ..helpers.columns import records_to_table
 from ..types import Row
 
 DEFAULT_BATCH_SIZE = 1024
@@ -150,12 +151,16 @@ class VortexIterable(BaseFileIterable):
             if not HAS_PYARROW:
                 raise ImportError("PyArrow is required for writing Vortex files")
 
-            # Convert all buffered records to PyArrow Table
-            table = pyarrow.Table.from_pylist(self.__buffer)
-            # Write using Vortex (requires file path)
-            if self.filename:
-                vx.io.write(table, self.filename)
-            self.__buffer = []
+            records, self.__buffer = self.__buffer, []
+            try:
+                # Convert all buffered records to PyArrow Table
+                table = records_to_table(records)
+                # Write using Vortex (requires file path)
+                if self.filename:
+                    vx.io.write(table, self.filename)
+            finally:
+                super().close()
+            return
         # Vortex files don't need explicit close, but reset reference
         if self.vortex_file is not None:
             self.vortex_file = None

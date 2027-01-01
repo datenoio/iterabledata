@@ -22,8 +22,8 @@ The HOCON implementation:
 ### Writing
 
 Writing support:
-- Writes each record as `key = value` HOCON assignments
-- `write_bulk()` emits a HOCON array of objects
+- One record from `write()` becomes the root object, as `key = value` assignments
+- Several records, or any from `write_bulk()`, become one array of objects
 - Requires `pip install iterabledata[hocon]` (`pyhocon`)
 
 ### Key Features

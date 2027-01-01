@@ -36,6 +36,9 @@ CLOUD_STORAGE_SCHEMES = {
 }
 
 
+OPEN_MODES = ("r", "w", "rb", "wb")
+
+
 @runtime_checkable
 class _FileLike(Protocol):
     def read(self, size: int = -1, /) -> bytes | str: ...
@@ -648,7 +651,13 @@ def open_iterable(
     stream: Any | None = None,
     format: str | None = None,
 ) -> BaseIterable:
-    """Opens file and returns iterable object."""
+    """Opens file and returns iterable object.
+
+    ``mode`` is ``"r"``/``"rb"`` to read or ``"w"``/``"wb"`` to write a new file; appending is
+    not supported. Any other mode raises ``ValueError``.
+    """
+    if mode not in OPEN_MODES:
+        raise ValueError(f"Unsupported mode {mode!r}: use one of {OPEN_MODES}. Appending to a file is not supported.")
     filename, stream, iterableargs = _normalize_open_inputs(filename, stream, iterableargs, options, format)
 
     if stream is not None:

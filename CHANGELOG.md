@@ -8,6 +8,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+Conversions that lost data without an error now keep it or raise.
+
+- **Fields that are missing from the first record are kept.** Parquet, GeoParquet, Arrow, ORC,
+  Delta, Iceberg, DuckLake, Lance, Vortex, Paimon, Paimon Mosaic, PostgreSQL COPY and Avro
+  took their columns from the first record and dropped every other field, as did SQLite and
+  DuckDB. The columns are now all fields of the first batch, which in `convert()` has at least
+  `scan_limit` rows. SQLite and DuckDB writers add a column when a new field appears.
+- **Later batches cannot lose values.** A new field or struct member after the first batch raises
+  `WriteError` (`extra_fields="ignore"` drops it, as for CSV). So does a number such as 2.5 in an
+  integer column of Parquet, Arrow or ORC, which was written as 2. The DuckDB writer widens the
+  column instead.
+- **Outputs of more than one batch are valid files.** GeoJSON, TOML, HOCON, iCalendar, RDF/XML and
+  SQL dumps wrote one document per batch, so files of more than `batch_size` rows (50,000 by
+  default) could not be read back in full.
+- **CBOR, UBJSON and EDN: every top-level item is read**, not only the first; truncated or invalid
+  data raises `FormatParseError` instead of ending the file early.
+- **`convert()` raises when the output cannot be finished.** An error while closing the
+  destination was logged only, and with `atomic=True` the incomplete file replaced the old one.
+  Writers also raise errors of the compression codec from `close()`.
+- **`convert()` refuses to write to its own source** (`ValueError`) unless `atomic=True`; the source was
+  emptied before it was read. `bulk_convert()` refuses outputs that would overwrite each other or
+  another source, before anything is written.
+- **SQL dumps** escape quotes and backslashes correctly and give all rows of a table the same columns.
+- **Flat output detection** looks at the last extension only, so `report.csv.jsonl` is not
+  treated as CSV, and it respects `toiterableargs={"format": ...}`.
+
+### Changed
+
+- `open_iterable()` raises `ValueError` for modes other than `r`, `w`, `rb` and `wb`. Mode `"a"` was
+  accepted without appending.
+- NumPy output: a missing value is `NaN` instead of `0.0`, and a text value raises `WriteError`.
+- EML and MHTML output: a second record raises `WriteError`; only one was kept before.
+- HOCON output keeps keys that start with an underscore, except `_key`.
+- TOML and iCalendar outputs are written when the file is closed and hold the records in memory.
+
 ## [1.2.0] - 2026-11-08
 
 ### Added
