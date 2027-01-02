@@ -118,6 +118,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     joined into a list.
   - The default, `prefix_strip=True`, gives the same records as before. Code that sets `False` gets other
     names now.
+- **`prefix_strip=False` keeps the namespace prefixes in the property names of GML**, as documented. It had
+  no effect. A feature with both `gml:name` and `app:name` has both properties now; the last one replaced the
+  other, and still does with the default, `prefix_strip=True`. Such names cannot be written back to GML.
+- The KML documentation no longer lists `prefix_strip`. It never had an effect, because the names of KML
+  elements do not get into the features. The argument is still accepted.
 - Reading an `.xml` file without `tagname` says that the parameter is required and how to pass it. The
   message was `'XMLIterable' object has no attribute 'tagname'`, and `on_error="skip"` gave no records.
 - `engine="duckdb"` uses an explicit `format`. A Parquet or JSON Lines file without an extension was parsed

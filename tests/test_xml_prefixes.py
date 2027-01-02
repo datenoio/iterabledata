@@ -1,4 +1,4 @@
-"""Option ``prefix_strip`` of the XML, ZIP XML and RDF/XML readers.
+"""Option ``prefix_strip`` of the XML, ZIP XML, RDF/XML and GML readers.
 
 ``prefix_strip=False`` keeps the names of elements and attributes as they are written in the
 document, ``prefix:name``, at every level.
@@ -17,6 +17,8 @@ from lxml import etree
 
 from iterable import open_iterable
 from iterable.convert import convert
+from iterable.datatypes.gml import GMLIterable
+from iterable.datatypes.kml import KMLIterable
 from iterable.datatypes.rdfxml import RDFXMLIterable
 from iterable.datatypes.xml import XMLIterable, etree_to_dict
 from iterable.datatypes.zipxml import ZIPXMLSource
@@ -66,6 +68,36 @@ RDF_STRIPPED = {
     "creator": {"name": {"@datatype": "http://t/", "#text": "N"}},
     "@about": "http://a/",
 }
+
+GML = b"""<gml:FeatureCollection xmlns:gml="http://www.opengis.net/gml/3.2" xmlns:app="http://app/"
+ xmlns:xlink="http://www.w3.org/1999/xlink"><gml:featureMember><app:Shop gml:id="s1">
+<gml:name>G</gml:name><app:name>A</app:name><app:empty/><plain>P</plain>
+<app:owner xlink:href="#o"><app:Person gml:id="p"><gml:name>N</gml:name><app:name>M</app:name></app:Person></app:owner>
+<app:location><gml:Point><gml:pos>1 2</gml:pos></gml:Point></app:location>
+</app:Shop></gml:featureMember></gml:FeatureCollection>"""
+
+GML_KEPT = {
+    "gml:name": "G",
+    "app:name": "A",
+    "app:empty": None,
+    "plain": "P",
+    "app:owner": {"app:owner": {"app:Person": {"gml:name": "N", "app:name": "M", "@gml:id": "p"}, "@xlink:href": "#o"}},
+}
+
+GML_STRIPPED = {
+    "name": "A",
+    "empty": None,
+    "plain": "P",
+    "owner": {"owner": {"Person": {"name": ["N", "M"], "@id": "p"}, "@href": "#o"}},
+}
+
+KML = b"""<k:kml xmlns:k="http://www.opengis.net/kml/2.2"><k:Placemark><k:name>N</k:name>
+<k:ExtendedData><k:Data name="a:b"><k:value>1</k:value></k:Data></k:ExtendedData>
+<k:Point><k:coordinates>1,2</k:coordinates></k:Point></k:Placemark></k:kml>"""
+
+
+def geo_feature(properties: dict) -> dict:
+    return {"type": "Feature", "properties": properties, "geometry": {"type": "Point", "coordinates": [1.0, 2.0]}}
 
 
 def read_xml(document: bytes, **kwargs) -> list:
@@ -207,3 +239,45 @@ class TestRDFXML:
     def test_triples_keep_the_namespace_of_predicates(self):
         row = next(iter(RDFXMLIterable(stream=io.BytesIO(RDF), prefix_strip=False)))
         assert [triple["predicate"] for triple in row["triples"]] == ["{http://dc/}title", "{http://dc/}creator"]
+
+
+class TestGML:
+    @pytest.mark.parametrize(("prefix_strip", "expected"), [(False, GML_KEPT), (True, GML_STRIPPED)])
+    def test_constructor(self, prefix_strip, expected):
+        source = GMLIterable(stream=io.BytesIO(GML), prefix_strip=prefix_strip)
+        assert list(source) == [geo_feature(expected)]
+
+    @pytest.mark.parametrize(("prefix_strip", "expected"), [(False, GML_KEPT), (True, GML_STRIPPED)])
+    def test_open_iterable(self, tmp_path, prefix_strip, expected):
+        path = tmp_path / "data.gml"
+        path.write_bytes(GML)
+        with open_iterable(str(path), iterableargs={"prefix_strip": prefix_strip}) as source:
+            assert list(source) == [geo_feature(expected)]
+            source.reset()
+            assert list(source) == [geo_feature(expected)]
+
+    def test_prefixes_are_stripped_by_default(self):
+        assert list(GMLIterable(stream=io.BytesIO(GML))) == [geo_feature(GML_STRIPPED)]
+
+    def test_default_namespace_has_no_prefix(self):
+        document = GML.replace(b"app:", b"").replace(b"xmlns:app", b"xmlns")
+        properties = next(iter(GMLIterable(stream=io.BytesIO(document), prefix_strip=False)))["properties"]
+        assert list(properties) == ["gml:name", "name", "empty", "plain", "owner"]
+
+    def test_member_and_feature_names_do_not_depend_on_it(self):
+        for tagname in ("gml:featureMember", "featureMember", "app:Shop", "Shop"):
+            source = GMLIterable(stream=io.BytesIO(GML), prefix_strip=False, options={"tagname": tagname})
+            assert list(source) == [geo_feature(GML_KEPT)]
+
+    def test_names_with_a_prefix_are_not_written(self):
+        """As documented. An error, not a file without the property."""
+        target = GMLIterable(stream=io.BytesIO(), mode="w")
+        with pytest.raises(ValueError, match="gml:name"):
+            target.write(geo_feature({"gml:name": "G"}))
+
+
+class TestKML:
+    @pytest.mark.parametrize("prefix_strip", [False, True])
+    def test_argument_is_accepted_without_effect(self, prefix_strip):
+        source = KMLIterable(stream=io.BytesIO(KML), prefix_strip=prefix_strip)
+        assert list(source) == [geo_feature({"a:b": "1", "name": "N"})]
