@@ -43,8 +43,10 @@ class TestAsyncIteration:
     def test_concurrent_reads_interleave(self, tmp_path):
         path_a = tmp_path / "a.csv"
         path_b = tmp_path / "b.csv"
-        _write_csv(path_a, [{"n": i} for i in range(50)])
-        _write_csv(path_b, [{"n": i} for i in range(50)])
+        # Enough rows that both reads overlap even when one source opens late.
+        rows = 1000
+        _write_csv(path_a, [{"n": i} for i in range(rows)])
+        _write_csv(path_b, [{"n": i} for i in range(rows)])
         order = []
 
         async def read_all(path, tag):
@@ -56,9 +58,10 @@ class TestAsyncIteration:
             await asyncio.gather(read_all(path_a, "a"), read_all(path_b, "b"))
 
         asyncio.run(run())
+        assert len(order) == 2 * rows
         # A blocked event loop would drain one source fully before the other.
-        assert "a" in order[:10] and "b" in order[:10]
-        assert len(order) == 100
+        switches = sum(1 for previous, current in zip(order, order[1:], strict=False) if previous != current)
+        assert switches > 1, "one source was drained before the other was read"
 
     def test_aread_bulk_parity(self, tmp_path):
         path = tmp_path / "bulk.jsonl"

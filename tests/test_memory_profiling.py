@@ -13,6 +13,7 @@ Requirements:
 
 import gc
 import os
+import tracemalloc
 
 import pytest
 
@@ -197,8 +198,18 @@ class TestNonStreamingFormatMemory:
             with open_iterable(filepath) as source:
                 return list(source)
 
-        small_delta, small_result = measure_memory_delta(read_json, small_file)
-        large_delta, large_result = measure_memory_delta(read_json, large_file)
+        # tracemalloc, not RSS: the allocator can return pages to the OS during the
+        # read, which makes the RSS delta of the large file negative.
+        def measure_peak(filepath):
+            tracemalloc.start()
+            try:
+                result = read_json(filepath)
+                return tracemalloc.get_traced_memory()[1] / (1024 * 1024), result
+            finally:
+                tracemalloc.stop()
+
+        small_delta, small_result = measure_peak(small_file)
+        large_delta, large_result = measure_peak(large_file)
 
         # Large file should use significantly more memory
         # This confirms JSON is non-streaming (loads entire file)
