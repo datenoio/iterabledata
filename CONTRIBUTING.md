@@ -104,7 +104,7 @@ Coverage floors rise in reviewed stages; only Stage 1 is enforced today.
   | codecs | `test_codec_profiles.py` and the Snappy, LZO, Brotli, LZ4 and Zstandard tests | 66.7% | 30 |
   | spreadsheet | XLSX, ODS and office round-trip tests, `test_spreadsheet_codecs.py` and `test_cloud_streams.py` | 76.3% (xlsx 83.0%, ods 66.7%, sheets helper 92.7%) | 70 |
 
-  Remaining families (geospatial, bio, scientific, database, lakehouse) get
+  Remaining families (geospatial, bio, scientific, database, lakehouse, rdf) get
   their floors from the CI artifact reports before any enforcement.
 - **Stage 3 — aspiration.** Raise the global floor toward 60 once the family
   floors hold in CI; bump `fail_under` only after a reviewed measurement.
