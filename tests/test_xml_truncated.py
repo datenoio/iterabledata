@@ -456,6 +456,7 @@ class TestHelpers:
             "<r><i k='1'j='2'>1</i></r>",
             "<r><b k=1/><i>1</i><i>2<b k=1>x</b></i></r>",
             "<r><r k=1>x</r><i>1</i></r>",
+            "<r><i>1</i><b k=1><b>x</b></b></r>",
             # Only the last end tag has a wrong name, or a text is left over.
             "<r><i>1</i><i></i><n>2</n></i></r>",
             "<r><i><n>a</b>b</n></i></r>",
@@ -493,6 +494,10 @@ class TestHelpers:
             ("<r><i k='1' k='2'>1</i><i>2</i></r>", 2),
             ("<r><x:i>1</x:i><i>2</i></r>", 1),
             ("<r><i k>1</i><i>2</i></r>", 2),
+            # A start tag with a mistake that has no end tag.
+            ("<r><b k='1' ]]><i>1</i><i>2</i></r>", 2),
+            ("<r><b k=1>x<i>1</i><i>2</i></r>", 2),
+            ("<r><b k=1><!-- </b> --><i><b>1</b></i><i>2</i></r>", 2),
         ],
     )
     def test_end_tag_that_loses_nothing(self, text, count):
@@ -528,8 +533,11 @@ class TestHelpers:
             f"<r><i>1</i></r>{rest}</r>",
             f"<r>{rest}</r><i>1</i></r>",
         ):
+            # The mistake is far from the start or the end of the document.
             assert "damaged: an end tag closes <r> too early" in str(stream_count(data.encode())[1])
             assert "damaged: an end tag closes <r> too early" in str(document_count(data.encode())[1])
+        for parse in (stream_count, document_count):
+            assert "damaged: a start tag" in str(parse(f"<r><b k=1>{rest}</b></r>".encode())[1])
         for data in (f"<r>{rest}<i>1</i></i></r>", f"<r>{rest}<i>1</i></r><r>{rest}</r>"):
             assert stream_count(data.encode()) == (80001, None)
             assert document_count(data.encode()) == (80001, None)

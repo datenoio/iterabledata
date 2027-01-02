@@ -61,16 +61,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - IATI, RDF/XML and GML: an empty or truncated compressed file raises `FormatParseError` instead of
     `XMLSyntaxError`, `EOFError` or `ReadError`. A KMZ file that is not a valid ZIP raises it instead of a
     plain `ValueError`.
-- **XML-based files with an extra end tag raise `FormatParseError` if data is lost.** An end tag without a start
-  tag closes the element around it, and so the root element was closed too early. The parser ignored the
-  rest of the file, and the other records were lost without an error. The same happened after a start tag with
-  a mistake, as in `<b k=1>x</b>`. This applies to XML, ZIP XML, IATI, RDF/XML, GML, KML, KMZ and GPX.
-  - `on_error="skip"` or `"warn"` gives the records that could be read. The one with the mistake can be incomplete.
-  - Files in which no data follows the extra end tag, such as `</r></r>` at the end, are read as before. So are
-    files with a mistake in the tag of an empty element, such as `<b k=1/>`, and files with something after
-    the root element, such as an error message in HTML or a second document.
-  - With lxml 5 and later, a truncated file with more than 100 other mistakes raises too. It was taken for a
-    complete one.
 - **XML-based files with a comment, a processing instruction or an unknown entity inside a record are read
   completely.** XML, ZIP XML, IATI, RDF/XML and GML raised an error for most of them. KML and KMZ left out
   text or the whole Placemark, GPX gave an empty text and no `ele`, and RDF/XML triples gave a blank node
@@ -81,6 +71,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     coordinates and GPX `ele`, the entities of HTML count as their characters.
   - After an unknown entity the parser left out every `&amp;`, `&lt;` and `&gt;` in the rest of the file,
     also in other records. They are read now.
+- **Indented GML and RDF/XML files keep nested elements.** With a line break or spaces before the first
+  nested element, as in most files, the element was read as an empty text and its content was lost without
+  an error. Indented files now give the same records as files without indentation, so the records read from
+  existing files change:
+  - GML: `<w>`, a line break and `<z>1</z></w>` gives `{"w": {"w": {"z": "1"}}}` instead of `{"w": ""}`. This
+    includes a geometry in an element with its own name, such as `the_geom`: it is in the properties as well
+    as in `geometry`.
+  - GML: an element with both text and nested elements gives both, with the text in `#text`. It gave only the
+    text: `<w>a<z>1</z></w>` was `{"w": "a"}` and is `{"w": {"w": {"z": "1", "#text": "a"}}}`.
+  - RDF/XML triples: a property with a nested description has this description as its object instead of an
+    empty `literal`. A property with both text and nested elements still gives the text.
+  - An element with only white space still gives an empty text.
+- **RDF/XML triples connect nested descriptions and blank nodes.** The records read from existing files change:
+  - Blank nodes are named `_:bnode_1`, `_:bnode_2` and so on. The names are unique in a file and the same on
+    each read and after `reset()`. They were memory addresses: different nodes could share a name, and each
+    read gave other names. The names of two files are now often the same, so rename the nodes before you put
+    their records together.
+  - The object of a property with a nested description is the `subject` of this description, with type `uri` if
+    it has `rdf:about`. It was the name of a blank node that no record had.
+  - `rdf:nodeID="x"` gives the name `_:x`, on a description and on a property. It was ignored.
+  - A property with `rdf:parseType="Resource"` gives a record of its own, so these files give more records. Its
+    content was lost.
+  - A property with `rdf:parseType="Literal"` gives its XML content with the datatype `rdf:XMLLiteral`:
+    `some <b>bold</b> text` was `some`. Descriptions in this content are no longer records.
+  - The writer writes blank nodes as `rdf:nodeID` without `_:`, which is not valid there, also for objects, which
+    were written as text. Records without a `subject` are separate blank nodes instead of one resource `_:bnode`.
 - **XML-based files with an unescaped `&` keep their text.** `AT & T` was read as `AT  T`, and after the first
   such `&` the parser left out every `&amp;`, `&lt;` and `&gt;` in the rest of the file, also in other records,
   without an error. This applies to XML, ZIP XML, IATI, RDF/XML, GML, KML, KMZ and GPX.
@@ -98,6 +114,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   KML, KMZ and GPX.
   - Files in UTF-32, ISO-2022 and HZ encodings are read as before.
   - An entity that the document type defines, such as `&co;`, is still left out in a text after such a mistake.
+- **XML-based files with an unescaped `]]>` keep their text.** The parser left out the text before a `]]>` that
+  does not end a CDATA section, often back to the last tag, without an error: `x ]]> y` was read as `]> y`. This
+  applies to XML, ZIP XML, IATI, RDF/XML, GML, KML, KMZ and GPX.
+  - Such a `]]>` no longer counts as a mistake. So an entity that the document type defines stays in a text after
+    it, and a truncated file whose last tag has the name of the root element raises `FormatParseError`.
+  - Files in Shift_JIS, GBK, GB18030 and Big5: a letter that has the byte of a `]`, followed by `]>`, no longer
+    counts as the end of a CDATA section. An `&` after it was read as `&#38;`.
+  - Files in UTF-32, ISO-2022 and HZ encodings are read as before.
 - **`prefix_strip=False` keeps the namespace prefixes in XML, ZIP XML and RDF/XML**
   (`parse_as_triples=False`), as documented. It had no effect.
   - Elements and attributes at every level have the names that the document has: `dc:title`, `@xml:lang`.
@@ -106,8 +130,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The default, `prefix_strip=True`, gives the same records as before. Code that sets `False` gets other
     names now.
 - **`prefix_strip=False` keeps the namespace prefixes in the property names of GML**, as documented. It had
-  no effect. A feature with both `gml:name` and `app:name` has both properties now; the last one replaced the
-  other, and still does with the default, `prefix_strip=True`. Such names cannot be written back to GML.
+  no effect. A feature with both `gml:name` and `app:name` has these two properties; with the default,
+  `prefix_strip=True`, it has one property `name` with both values. Such names cannot be written back to GML.
+- **GML features keep all values of a repeated property.** Only the last one was kept, without an error. They are
+  joined into a list now, as in XML. **This changes the default output for affected files:**
+  - `<use>shop</use><use>flat</use>` gives `{"use": ["shop", "flat"]}` instead of `{"use": "flat"}`.
+  - `<gml:name>G</gml:name><app:name>A</app:name>` gives `{"name": ["G", "A"]}` instead of `{"name": "A"}`. Use
+    `prefix_strip=False` to get two properties with single values.
+  - A property that occurs once in a feature is still a single value, so a file can have both forms. Converting
+    such a file to Parquet raises `WriteError`, as it does for XML; `is_flatten=True` writes the properties as
+    text. The GML writer writes a list as one text, `['shop', 'flat']`.
 - The KML documentation no longer lists `prefix_strip`. It never had an effect, because the names of KML
   elements do not get into the features. The argument is still accepted.
 - Reading an `.xml` file without `tagname` says that the parameter is required and how to pass it. The
@@ -130,6 +162,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - MySQL ingestion: an upsert of rows with only key columns leaves existing rows as they are. The statement had
   an empty `ON DUPLICATE KEY UPDATE` clause.
 - MySQL, SQLite, SQL Server and ClickHouse ingestion closes the connection when it fails.
+- **DuckDB ingestion stores a batch completely or not at all.** When a row was rejected, the rows before it in
+  the same batch stayed in the table, but `rows_inserted` did not count them.
+- DuckDB ingestion with `batch=1` inserts one row at a time. The first batch had two rows.
+- MongoDB ingestion: when a document is rejected, `rows_inserted` also counts the documents before it in the same
+  batch, which stay in the collection.
+- DuckDB and MongoDB ingestion closes the connection when it fails. DuckDB also left it open when the source
+  had no rows.
 - **ZIP XML: files without records no longer end the reading.** When a file in the archive, other than the
   first one, had no element with the name in `tagname`, the records of all files after it were lost without
   an error. Other subclasses of `ZIPSourceWrapper` were affected too.

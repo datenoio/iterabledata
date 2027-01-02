@@ -60,6 +60,11 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 ROWS = 10_000
 WARMUP_RUNS = 1
 MEASURED_RUNS = 3
+# Workloads take milliseconds, so one stall of a shared CI runner can cover all
+# measured runs. A workload over its limit is measured again before it fails;
+# a real regression is slow in every attempt.
+MAX_ATTEMPTS = 3
+RETRY_PAUSE_SECONDS = 1.0
 
 # Explicit per-workload tolerance multipliers applied to the committed
 # normalized baseline. E.g. 2.0 means "fail only when more than 2x slower
@@ -234,6 +239,12 @@ def _check_workload(key: str, func: Callable[[], Any], calibration_time: float, 
 
     tolerance = TOLERANCES[key]
     max_acceptable = baseline * tolerance
+    for _ in range(MAX_ATTEMPTS - 1):
+        if normalized <= max_acceptable:
+            break
+        time.sleep(RETRY_PAUSE_SECONDS)
+        elapsed = min(elapsed, _best_of(func))
+        normalized = elapsed / calibration_time
     assert normalized <= max_acceptable, (
         f"Performance regression in workload '{key}': normalized time "
         f"{normalized:.4f} exceeds {max_acceptable:.4f} "

@@ -17,14 +17,39 @@ The RDF/XML implementation:
 - Uses `lxml` library for XML parsing
 - Parses RDF Description elements
 - Extracts RDF triples (subject-predicate-object)
+- Reads a nested description as a record of its own. The object of the property is the `subject` of this record,
+  with type `uri` or `bnode`. The indentation of the file has no effect. Of a property with both text and nested
+  elements, only the text is read
 - Groups triples by subject
 - Converts RDF data to dictionaries
+
+### Blank nodes
+
+A blank node with `rdf:nodeID="x"` has the name `_:x`. The others are numbered: `_:bnode_1`, `_:bnode_2` and so on.
+The names are unique in a file and the same each time the file is read with the same parameters. If a file has an
+`rdf:nodeID` such as `bnode_1` and the number is already in use, the node gets the next free number.
+
+The names are only valid in one file: `_:bnode_1` of another file is another node. Rename the nodes before you put
+records of several files together.
+
+### `rdf:parseType`
+
+- `Resource`: the property element is a blank node. It gives a record of its own, like a nested description.
+- `Literal`: the object is the XML content, such as `some <b>bold</b> text`, with the `object_datatype`
+  `http://www.w3.org/1999/02/22-rdf-syntax-ns#XMLLiteral`. White space at the start and the end is removed, comments
+  stay, and each outer element declares the namespaces that it uses. It is not in canonical form. Descriptions in
+  the content are not records.
+- `Collection`: the object is a blank node for the list. The members are records if they are descriptions, but the
+  list itself (`rdf:first`, `rdf:rest`) is not read.
 
 ### Writing
 
 Writing support:
 - Writes RDF `Description` elements (simplified RDF/XML) in one `rdf:RDF` root, completed when the file is closed
 - Triple-oriented records use `subject` plus a `triples` list
+- Writes blank nodes with `rdf:nodeID`, as a subject and as an object, so they keep their names when the file is read.
+  A record without `subject` is a blank node without a name
+- Writes nested descriptions as separate `Description` elements
 
 ### Key Features
 
@@ -62,6 +87,10 @@ with open_iterable('output.rdf', mode='w') as dest:
 2. **Memory usage**: Entire RDF graph may be loaded into memory
 3. **RDF complexity**: Complex RDF structures may be difficult to work with
 4. **XML complexity**: Complex XML namespaces may require manual handling
+5. **Typed nodes**: Elements such as `<foaf:Person>` are read only with `tagname='Person'`, and give no `rdf:type`.
+   Without it, a property with such an element has an object, but there is no record with this subject
+6. **Not read**: `rdf:ID` and properties written as attributes. A description with `rdf:ID`, or with an empty
+   `rdf:about`, is read as a blank node
 
 ## Compression Support
 
@@ -90,7 +119,7 @@ RDF/XML files can be compressed with all supported codecs:
 - See [Troubleshooting](/getting-started/troubleshooting) for decoding, detection, and engine issues.
 - **Truncated file**: a document that breaks off, for example after an interrupted download, raises `FormatParseError`. Use `on_error='skip'` or `'warn'` to get the records before the break.
 - **Extra end tag**: an end tag without a start tag, or whose start tag has a mistake (`<b k=1>x</b>`), raises `FormatParseError` if data is lost or in the wrong element because of it. See [XML](xml.md#common-errors).
-- **Comments, unknown entities and unescaped `&`**: comments and processing instructions inside a record have no effect; an unknown entity such as `&nbsp;` and an unescaped `&` stay in the text as they are written. See [XML](xml.md#comments-and-entities).
+- **Comments, unknown entities and unescaped `&`**: comments and processing instructions inside a record have no effect, except in the content of `rdf:parseType="Literal"`; an unknown entity such as `&nbsp;` and an unescaped `&` stay in the text as they are written. See [XML](xml.md#comments-and-entities).
 
 ## Related Formats
 

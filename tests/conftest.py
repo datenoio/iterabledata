@@ -65,15 +65,12 @@ shutil.copytree(CANONICAL_FIXTURES_DIR, FIXTURES_DIR)
 
 
 def pytest_configure(config):
-    """Chdir to the disposable fixture root without breaking collection.
+    """Make collection arguments independent of the current directory.
 
-    Many tests open ``fixtures/...`` / ``testdata/...`` relative to the
-    current working directory, so the session runs with ``_RUNTIME_ROOT``
-    as cwd. Changing directory at conftest *import* time makes pytest
-    resolve relative path arguments (e.g. ``pytest tests``) against the
-    new cwd — under pytest-xdist workers that yields "0 items collected".
-    Deferring the chdir to ``pytest_configure`` and first rewriting
-    relative collection arguments to absolute paths keeps
+    ``pytest_sessionstart`` below changes to ``_RUNTIME_ROOT`` before
+    collection. Relative path arguments (e.g. ``pytest tests``) would then be
+    resolved against the new cwd — under pytest-xdist workers that yields
+    "0 items collected". Rewriting them to absolute paths first keeps
     ``pytest -n auto`` working from the repo root.
     """
     invocation_dir = Path(config.invocation_params.dir)
@@ -99,7 +96,21 @@ def pytest_configure(config):
         config.invocation_params = dataclasses.replace(params, args=rewritten)
     else:
         config.invocation_params = params._replace(args=rewritten)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_sessionstart(session):
+    """Run the session in the disposable fixture root.
+
+    Many tests open ``fixtures/...`` / ``testdata/...`` relative to the
+    current working directory. The chdir must come after every other
+    ``pytest_sessionstart``: pytest-cov records the cwd there, and pytest-xdist
+    starts its workers in it. A worker that starts outside the repo root is
+    treated by pytest-cov as a remote machine and its coverage data is lost.
+    """
+    result = yield
     os.chdir(_RUNTIME_ROOT)
+    return result
 
 
 def fixture_path(name: str) -> Path:

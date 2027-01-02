@@ -30,6 +30,7 @@ Behavior changes and new capabilities need an OpenSpec proposal before implement
 - Lint and format: `ruff check iterable tests && ruff format --check iterable tests`
 - Include tests for new behavior
 - Update these docs when changing public APIs
+- Add user-visible changes as a fragment in `changelog.d/`, not in `CHANGELOG.md`
 - This package is a **library only** — do not add a CLI or `[project.scripts]` entry point
 
 ## Adding a format or codec

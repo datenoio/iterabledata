@@ -27,8 +27,9 @@ Instructions for AI coding agents working on the IterableData project.
 ## Setup commands
 
 - Install dependencies: `pip install -e ".[dev]"`
-- Run tests: `pytest --verbose` (includes coverage automatically)
-- Run tests with parallel execution: `pytest tests -n auto --no-cov` (without the `tests` argument no tests are collected; coverage is measured in serial runs; per-worker data files are not combined under xdist)
+- Run tests: `pytest -n auto --no-cov` (about 10 seconds)
+- Run tests with coverage: `pytest -n auto` (a serial `pytest --verbose` gives the same coverage and takes longer)
+- Run the optional format families, each with only its own extras: `python dev/scripts/optional_families.py [family ...]` (needs `uv`)
 - Run linter: `ruff check iterable tests`
 - Format code: `ruff format iterable tests`
 - Type check: `mypy iterable`
@@ -76,7 +77,7 @@ Instructions for AI coding agents working on the IterableData project.
 - Run specific test: `pytest tests/test_csv.py -v`
 - Run specific test function: `pytest tests/test_csv.py::TestCSV::test_read -v`
 - Tests should pass for Python 3.10, 3.11, and 3.12
-- Always run tests before committing: `pytest --verbose`
+- Always run tests before committing: `pytest -n auto --no-cov`
 - Some format tests may be skipped if optional dependencies are missing (this is expected)
 - Performance regression gate: `pytest tests/test_performance_regression.py -m performance --no-cov`
   compares representative workloads against committed baselines in `tests/performance_baselines.json`.
@@ -152,7 +153,7 @@ Instructions for AI coding agents working on the IterableData project.
 ## Commit guidelines
 
 - Write clear, descriptive commit messages
-- Test your changes: `pytest --verbose`
+- Test your changes: `pytest -n auto --no-cov`
 - Run linter: `ruff check iterable tests`
 - Ensure code follows project style
 - Update tests if adding new functionality
@@ -166,6 +167,18 @@ Instructions for AI coding agents working on the IterableData project.
 - Include tests for new features
 - Update relevant documentation
 - Describe changes clearly in PR description
+- Add user-visible changes as a fragment `changelog.d/<name>.<category>.md` (see `changelog.d/README.md`).
+  Do not edit `CHANGELOG.md`: parallel PRs that do conflict after every merge and run CI again.
+
+## CI and parallel work
+
+All PRs share 20 CI jobs. To keep the queue short:
+
+- Run the tests and `ruff` locally before you push. Push finished work, not intermediate states.
+- Merge `main` into a PR branch only to resolve a conflict or to get a change you need, not to be up to date.
+- PRs run a fast set of jobs. For changes that depend on the operating system or the Python version, also run
+  the full matrix on the branch: `gh workflow run ci.yml --ref <branch>`.
+- Add new checks as a step of an existing job. See "Continuous integration" in `CONTRIBUTING.md`.
 
 ## Development tips
 

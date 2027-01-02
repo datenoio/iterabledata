@@ -310,9 +310,12 @@ else:
     print("Ingestion completed successfully!")
 ```
 
-The ingestion stops at the first error. With PostgreSQL, MySQL, SQLite, SQL Server and ClickHouse, the batches
-before the error stay in the table, and `rows_inserted` is the number of rows in them. `rows_processed` also
-counts the rows that were read but not stored: those in the batch that failed.
+The ingestion stops at the first error. With PostgreSQL, MySQL, SQLite, SQL Server, ClickHouse and DuckDB, the
+batches before the error stay in the table, and `rows_inserted` is the number of rows in them. `rows_processed`
+also counts the rows that were read but not stored: those in the batch that failed.
+
+MongoDB has no transaction around a batch: when it rejects a document, the documents before it in the same batch
+stay in the collection, and `rows_inserted` counts them too.
 
 ## Performance Tips
 

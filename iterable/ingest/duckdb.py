@@ -5,6 +5,7 @@ DuckDB database ingestor.
 from __future__ import annotations
 
 import collections.abc
+import itertools
 import time
 from collections.abc import Callable
 from typing import Any
@@ -15,6 +16,7 @@ except ImportError:
     duckdb = None
 
 from ..types import Row
+from ._sql_base import BatchCounts, run_batched_ingest
 from .core import IngestionResult
 from .identifiers import quote_columns, quote_table_name
 
@@ -49,10 +51,10 @@ def ingest(
         raise ImportError("DuckDB is required for DuckDB ingestion. Install with: pip install duckdb")
 
     start_time = time.time()
-    rows_processed = 0
-    rows_inserted = 0
+    counts = BatchCounts()
     rows_updated = 0
     errors: list[str] = []
+    conn: Any = None
 
     try:
         conn = duckdb.connect(db_url)
@@ -87,36 +89,23 @@ def ingest(
             create_query = f"CREATE TABLE IF NOT EXISTS {quote_table_name(table)} ({columns_def})"
             conn.execute(create_query)
 
-        # Prepare batch
-        batch_rows: list[Row] = [first_row]
-        rows_processed = 1
-
-        # Process remaining rows
-        for row in iterator:
-            batch_rows.append(row)
-            rows_processed += 1
-
-            if len(batch_rows) >= batch:
-                _insert_batch(conn, table, batch_rows, mode, upsert_key)
-                rows_inserted += len(batch_rows)
-                batch_rows = []
-
-                if progress:
-                    progress({"rows_processed": rows_processed, "rows_inserted": rows_inserted})
-
-        # Insert remaining batch
-        if batch_rows:
-            _insert_batch(conn, table, batch_rows, mode, upsert_key)
-            rows_inserted += len(batch_rows)
-
-        conn.close()
+        run_batched_ingest(
+            itertools.chain([first_row], iterator),
+            batch=batch,
+            progress=progress,
+            counts=counts,
+            insert_batch=lambda rows: _insert_batch(conn, table, rows, mode, upsert_key),
+        )
 
     except Exception as e:
         errors.append(str(e))
+    finally:
+        if conn is not None:
+            conn.close()
 
     return IngestionResult(
-        rows_processed=rows_processed,
-        rows_inserted=rows_inserted,
+        rows_processed=counts.rows_processed,
+        rows_inserted=counts.rows_inserted,
         rows_updated=rows_updated,
         errors=errors,
         elapsed_seconds=time.time() - start_time,
@@ -130,7 +119,7 @@ def _insert_batch(
     mode: str,
     upsert_key: str | list[str] | None,
 ):
-    """Insert a batch of rows into DuckDB."""
+    """Insert a batch of rows into DuckDB and commit it. After an error, closing the connection rolls it back."""
     if not rows:
         return
 
@@ -150,4 +139,7 @@ def _insert_batch(
         query = f"INSERT INTO {quoted_table} ({columns_str}) VALUES ({placeholders})"  # nosec B608
 
     values = [[row.get(col) for col in columns] for row in rows]
+    # executemany() runs one statement per row, and without a transaction each of them is committed
+    conn.begin()
     conn.executemany(query, values)
+    conn.commit()

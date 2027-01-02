@@ -71,7 +71,7 @@ class TestSimpleConnectionPool:
             conn.close = Mock()
             return conn
 
-        pool = SimpleConnectionPool(factory, min_size=1, max_size=2)
+        pool = SimpleConnectionPool(factory, min_size=1, max_size=2, timeout=0.2)
 
         # Acquire all connections up to max_size
         conn1, _ = pool.acquire()
