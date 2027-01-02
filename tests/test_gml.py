@@ -287,3 +287,62 @@ def test_gml_repeated_property_does_not_get_into_other_features(tmp_path):
     member = "</app:S></gml:featureMember><gml:featureMember><app:S>"
     text = REPEATED_GML.format(f"<app:use>shop</app:use><app:use>flat</app:use>{member}<app:use>x</app:use>")
     assert [row["properties"] for row in _read_gml(tmp_path, text)] == [{"use": ["shop", "flat"]}, {"use": "x"}]
+
+
+POINT_GML = "<gml:Point><gml:pos>1 2</gml:pos></gml:Point>"
+
+
+@pytest.mark.parametrize(
+    "elements,properties,has_geometry",
+    [
+        # A value that is not a geometry is a property, also under a name that is used for geometries.
+        ("<app:location>Berlin</app:location>", {"location": "Berlin"}, False),
+        ("<app:location>\n  Berlin\n</app:location>", {"location": "Berlin"}, False),
+        ("<app:location><app:city>B</app:city></app:location>", {"location": {"location": {"city": "B"}}}, False),
+        ("<app:geometry>POINT(1 2)</app:geometry>", {"geometry": "POINT(1 2)"}, False),
+        ("<app:geometryProperty>x</app:geometryProperty>", {"geometryProperty": "x"}, False),
+        ("<app:boundedBy>x</app:boundedBy>", {"boundedBy": "x"}, False),
+        ("<app:Point>north</app:Point>", {"Point": "north"}, False),
+        (
+            "<gml:location><gml:LocationString>B</gml:LocationString></gml:location>",
+            {"location": {"location": {"LocationString": "B"}}},
+            False,
+        ),
+        # With a geometry next to it, both are there.
+        (f"<app:location>Berlin</app:location>{POINT_GML}", {"location": "Berlin"}, True),
+        (
+            f"<app:location>Berlin</app:location><app:location>{POINT_GML}</app:location>",
+            {"location": "Berlin"},
+            True,
+        ),
+        (
+            f"<app:location><app:city>B</app:city>{POINT_GML}</app:location>",
+            {"location": {"location": {"city": "B", "Point": {"pos": "1 2"}}}},
+            True,
+        ),
+        # Only a geometry, or nothing: not a property.
+        (f"<app:n>1</app:n><app:location>{POINT_GML}</app:location>", {"n": "1"}, True),
+        (f"<app:n>1</app:n><app:location>\n  {POINT_GML}\n</app:location>", {"n": "1"}, True),
+        (f"<app:n>1</app:n><app:geometry>{POINT_GML}</app:geometry>", {"n": "1"}, True),
+        (f"<app:n>1</app:n><gml:geometryProperty>{POINT_GML}</gml:geometryProperty>", {"n": "1"}, True),
+        (f"<app:n>1</app:n>{POINT_GML}", {"n": "1"}, True),
+        ("<app:n>1</app:n><app:location/><app:geometry> </app:geometry>", {"n": "1"}, False),
+        ("<app:n>1</app:n><geometryProperty><Point><pos>1 2</pos></Point></geometryProperty>", {"n": "1"}, False),
+        ("<app:n>1</app:n><gml:boundedBy><gml:Null>unknown</gml:Null></gml:boundedBy>", {"n": "1"}, False),
+        (
+            "<app:n>1</app:n><gml:boundedBy><gml:Envelope><gml:lowerCorner>1 2</gml:lowerCorner>"
+            "<gml:upperCorner>3 4</gml:upperCorner></gml:Envelope></gml:boundedBy>",
+            {"n": "1"},
+            False,
+        ),
+    ],
+)
+def test_gml_elements_named_as_geometry(tmp_path, elements, properties, has_geometry):
+    (row,) = _read_gml(tmp_path, REPEATED_GML.format(elements))
+    assert row["properties"] == properties
+    assert row["geometry"] == ({"type": "Point", "coordinates": [1.0, 2.0]} if has_geometry else None)
+
+
+def test_gml_location_keeps_its_prefix(tmp_path):
+    (row,) = _read_gml(tmp_path, REPEATED_GML.format("<app:location>Berlin</app:location>"), prefix_strip=False)
+    assert row["properties"] == {"app:location": "Berlin"}
