@@ -282,6 +282,7 @@ DOCUMENTS = {
     "plain": ("utf-8", "r", "".join(map(record, range(3)))),
     "unescaped ampersand": ("utf-8", "r", record(0, "a & b") + record(1) + record(2)),
     "unknown entity": ("utf-8", "r", record(0, "a&nbsp;b") + record(1) + record(2)),
+    "undeclared prefix": ("utf-8", "r", "<x:p>a</x:p>" + record(0) + record(1) + record(2)),
     "windows-1251": ("windows-1251", "Файл", "".join(record(n, "тест") for n in range(3))),
 }
 
@@ -316,8 +317,7 @@ class TestHelpers:
             expected = data[:size].count(b"</i>")
             count, error = stream_count(data[:size])
             assert error is not None, data[:size]
-            if name != "unescaped ampersand":
-                assert count == expected, data[:size]
+            assert count == expected, data[:size]
             count, error = document_count(data[:size])
             assert error is not None, data[:size]
             assert count == expected, data[:size]
@@ -340,6 +340,19 @@ class TestHelpers:
             count, error = parse(data[:-40])
             assert error is not None
             assert count == 19998
+
+    @pytest.mark.parametrize("mistake", ["a&nbsp;b", "<x:p>a</x:p>"])
+    @pytest.mark.parametrize("name", ["r", "i"])
+    def test_small_mistake_in_a_complete_document(self, mistake, name):
+        """Only the end of the document counts, also if nested elements have the name of the root element."""
+        data = f"<{name}><i><n>{mistake}</n></i><i><i>1</i></i></{name}>".encode()
+        count = 3 + (name == "i")
+        for end in (b"", b"\n", b"<!--" + b" <b> -" * 5 + b"-->", b"<!--" + b"x" * 70000 + b"-->", b" " * 70000):
+            assert stream_count(data + end) == (count, None)
+            safe_parse(io.BytesIO(data + end))
+        for cut in (data[:-1], data[: -len(name) - 3]):
+            assert stream_count(cut)[1] is not None
+            assert document_count(cut)[1] is not None
 
     def test_short_reads(self):
         class Slow(io.BytesIO):
@@ -401,6 +414,15 @@ class TestHelpers:
         data = b"<r><i><br>1</i><i>2</i></r>"
         assert stream_count(data) == (2, None)
         assert document_count(data) == (2, None)
+
+    @pytest.mark.parametrize("tag", ["<b k=1/>", "<b k='1'j='2'/>", "<b/ >", "<b k='a'' />", "<b \x01/>"])
+    def test_start_tag_with_a_mistake(self, tag):
+        """The incremental parser can leave such an element open, and with it the root element."""
+        data = f"<r><i>1</i>{tag}<i>2</i><i>3</i></r>".encode()
+        for parse in (stream_count, document_count):
+            assert parse(data) == (3, None)
+            for size in range(1, len(data)):
+                assert parse(data[:size])[1] is not None, data[:size]
 
     def test_path(self, tmp_path):
         path = tmp_path / "data.xml"
