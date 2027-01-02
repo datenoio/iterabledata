@@ -188,6 +188,7 @@ except Exception as e:
 - **"tagname parameter is required"**: Must provide `tagname` parameter when reading ZIPXML files
 - **ZIP parsing errors**: May indicate corrupted ZIP file or invalid archive format
 - **"the XML document is truncated or damaged"**: A file in the archive ends before the end tag of its root element. The message names the file. With `on_error='skip'` or `'warn'` the reader gives the records before the break and goes on with the next file
+- **"the XML document is damaged"**: An end tag in a file is one too many, or its start tag has a mistake, so that data is lost. `on_error` has the same effect as for a truncated file. See [XML](xml.md#common-errors)
 - **Comments, unknown entities and unescaped `&`**: comments and processing instructions inside a record have no effect; an unknown entity such as `&nbsp;` and an unescaped `&` stay in the text as they are written. See [XML](xml.md#comments-and-entities).
 - **XML parsing errors**: May indicate malformed XML within the archive
 - **Missing lxml**: Install `lxml` package: `pip install lxml`
