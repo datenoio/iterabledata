@@ -13,14 +13,12 @@ from typing import Any
 try:
     import psycopg
     from psycopg import sql
-    from psycopg.pool import ConnectionPool
 except ImportError:
     psycopg = None
     sql = None
-    ConnectionPool = None
 
 from ..types import Row
-from ._sql_base import create_text_table, run_batched_ingest
+from ._sql_base import BatchCounts, create_text_table, run_batched_ingest
 from .core import IngestionResult
 from .identifiers import quote_columns, quote_table_name
 
@@ -55,10 +53,10 @@ def ingest(
         raise ImportError("psycopg is required for PostgreSQL ingestion. Install with: pip install 'psycopg[binary]'")
 
     start_time = time.time()
-    rows_processed = 0
-    rows_inserted = 0
+    counts = BatchCounts()
     rows_updated = 0
     errors: list[str] = []
+    conn: Any = None
 
     try:
         conn = psycopg.connect(db_url)
@@ -66,28 +64,30 @@ def ingest(
         iterator = iter(iterable)
         first_row = next(iterator, None)
         if first_row is None:
-            conn.close()
             return IngestionResult(elapsed_seconds=time.time() - start_time)
 
         if create_table:
             create_text_table(conn.execute, conn.commit, table, first_row)
 
-        rows_processed, rows_inserted = run_batched_ingest(
+        run_batched_ingest(
             itertools.chain([first_row], iterator),
             batch=batch,
             progress=progress,
+            counts=counts,
             insert_batch=lambda rows: _insert_batch(conn, table, rows, mode, upsert_key),
         )
 
         conn.commit()
-        conn.close()
 
     except Exception as e:
         errors.append(str(e))
+    finally:
+        if conn is not None:
+            conn.close()
 
     return IngestionResult(
-        rows_processed=rows_processed,
-        rows_inserted=rows_inserted,
+        rows_processed=counts.rows_processed,
+        rows_inserted=counts.rows_inserted,
         rows_updated=rows_updated,
         errors=errors,
         elapsed_seconds=time.time() - start_time,
@@ -106,8 +106,9 @@ def _insert_batch(
         return
 
     columns = list(rows[0].keys())
-    quoted_table = quote_table_name(table)
-    quoted_columns = quote_columns(columns)
+    # psycopg reads "%" in a query with parameters as the start of a placeholder, so names need "%%".
+    quoted_table = quote_table_name(table).replace("%", "%%")
+    quoted_columns = [qcol.replace("%", "%%") for qcol in quote_columns(columns)]
     columns_str = ", ".join(quoted_columns)
     placeholders = ", ".join(["%s" for _ in columns])
 
@@ -122,16 +123,21 @@ def _insert_batch(
                 if col not in upsert_key
             ]
         )
-        conflict_clause = ", ".join(quote_columns(list(upsert_key)))
+        # A row with only key columns has nothing to update, and an empty SET is a syntax error.
+        # Identifiers in update_clause are quoted via quote_columns().
+        conflict_action = f"DO UPDATE SET {update_clause}" if update_clause else "DO NOTHING"  # nosec B608
+        conflict_clause = ", ".join(quote_columns(list(upsert_key))).replace("%", "%%")
         # Identifiers quoted via quote_table_name()/quote_columns(); row values are bound parameters.
         query = f"""INSERT INTO {quoted_table} ({columns_str}) 
                     VALUES ({placeholders})
                     ON CONFLICT ({conflict_clause}) 
-                    DO UPDATE SET {update_clause}"""  # nosec B608
+                    {conflict_action}"""  # nosec B608
     else:
         # Identifiers quoted via quote_table_name()/quote_columns(); row values are bound parameters.
         query = f"INSERT INTO {quoted_table} ({columns_str}) VALUES ({placeholders})"  # nosec B608
 
     values = [[row.get(col) for col in columns] for row in rows]
-    conn.executemany(query, values)
+    # psycopg 3 has executemany() on cursors only, unlike execute(), which connections have too.
+    with conn.cursor() as cursor:
+        cursor.executemany(query, values)
     conn.commit()

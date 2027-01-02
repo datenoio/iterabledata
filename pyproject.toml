@@ -117,6 +117,8 @@ db-ingest = [
     "mysql-connector-python>=8.0.0",  # MySQL
     "elasticsearch>=8.0.0",  # Elasticsearch
     "duckdb>=0.9.0",  # DuckDB (also in duckdb extra)
+    "clickhouse-connect>=0.6.0",  # ClickHouse
+    "pyodbc>=4.0.0",  # Microsoft SQL Server (also needs unixODBC and an ODBC driver)
 ]
 # RDF formats (TriG, N3, TriX)
 rdf = ["rdflib>=6.0.0"]

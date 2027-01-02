@@ -52,6 +52,9 @@ with open_iterable('output.rdf', mode='w') as dest:
 ## Parameters
 
 - `encoding` (str): File encoding (default: `utf8`)
+- `tagname` (str): Name of the record element without the prefix (default: `Description`)
+- `parse_as_triples` (bool): Read each record as a subject with a list of triples. Set to `False` to read it like [XML](xml.md), as a dictionary of its elements and attributes (default: `True`)
+- `prefix_strip` (bool): Strip XML namespace prefixes (default: `True`). With `False` and `parse_as_triples=False`, elements and attributes keep their prefix, `dc:title` and `@rdf:about`; see [XML](xml.md#namespace-prefixes). In triples, the predicates get their namespace instead: `{http://purl.org/dc/elements/1.1/}title`
 
 ## Limitations
 

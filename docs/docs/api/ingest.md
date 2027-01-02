@@ -62,7 +62,7 @@ print(f"Inserted: {result.rows_inserted} rows")
 - `progress`: Optional progress callback function
 
 **Returns:** `IngestionResult` object with:
-- `rows_processed`: Total rows processed
+- `rows_processed`: Rows read from the source
 - `rows_inserted`: Rows inserted
 - `rows_updated`: Rows updated (for upsert mode)
 - `errors`: List of error messages
@@ -208,9 +208,10 @@ result = ingest.to_db(
 
 ### PostgreSQL
 
-- Requires `psycopg[binary]` package
+- Requires `psycopg[binary]` package (psycopg 3). `psycopg2`, which the `db` extra installs for reading, is not used
 - Supports full SQL features
-- Upsert uses `ON CONFLICT` clause
+- Upsert uses `ON CONFLICT` clause, so the table must have a primary key or a unique constraint on the
+  `upsert_key` columns. `create_table=True` does not add one
 - Connection URL format: `postgresql://user:pass@host:port/dbname`
 
 ### SQLite
@@ -309,6 +310,10 @@ else:
     print("Ingestion completed successfully!")
 ```
 
+The ingestion stops at the first error. With PostgreSQL, MySQL, SQLite, SQL Server and ClickHouse, the batches
+before the error stay in the table, and `rows_inserted` is the number of rows in them. `rows_processed` also
+counts the rows that were read but not stored: those in the batch that failed.
+
 ## Performance Tips
 
 1. **Use appropriate batch sizes** - Larger batches (5000-10000) are faster but use more memory
@@ -343,6 +348,13 @@ pip install pyodbc
 # DuckDB (if not already installed)
 pip install duckdb
 
-# All database dependencies
-pip install iterabledata[db]
+# All of the above
+pip install 'iterabledata[db-ingest]'
 ```
+
+SQLite needs no extra packages. SQL Server also needs system software that pip does not install: an ODBC driver
+and, on macOS and Linux, the unixODBC library. Without the library `pyodbc` cannot be imported, and `to_db()` says
+that `pyodbc` is required although it is installed.
+
+The `db` extra is for [reading from databases](/api/database-engines): it has other PostgreSQL and MySQL
+drivers (`psycopg2`, `pymysql`), which `to_db()` does not use.

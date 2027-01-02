@@ -66,7 +66,6 @@ with open_iterable('output.kml', mode='w') as dest:
 
 ## Parameters
 
-- `prefix_strip` (bool): Strip XML namespace prefixes (default: `True`)
 - `encoding` (str): File encoding (default: `utf8`)
 
 ## Limitations
