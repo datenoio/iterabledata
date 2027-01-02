@@ -91,6 +91,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as CSV.
 - `engine="duckdb"` reads the file `part[1].csv` when it exists. It was treated as a pattern, and the rows of
   `part1.csv` were returned without an error.
+- **`ingest.to_db()` reports what it stored when it fails.** With PostgreSQL, MySQL, SQLite, SQL Server and
+  ClickHouse, `rows_processed` and `rows_inserted` were 0 after an error, although the batches before it were
+  in the table. `rows_inserted` is now the number of rows in these batches, and `rows_processed` the number
+  of rows read.
+- MySQL ingestion: an upsert of rows with only key columns leaves existing rows as they are. The statement had
+  an empty `ON DUPLICATE KEY UPDATE` clause.
+- MySQL, SQLite, SQL Server and ClickHouse ingestion closes the connection when it fails.
 - **ZIP XML: files without records no longer end the reading.** When a file in the archive, other than the
   first one, had no element with the name in `tagname`, the records of all files after it were lost without
   an error. Other subclasses of `ZIPSourceWrapper` were affected too.
