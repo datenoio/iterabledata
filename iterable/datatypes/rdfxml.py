@@ -159,6 +159,26 @@ _ATTRIBUTE_NAMES = {
     **{name: f"rdf:{name}" for name in ("ID", "about", "datatype", "nodeID", "parseType", "resource", "type")},
     "lang": "xml:lang",
 }
+# Keys of the attributes that name the node of a description.
+_NODE_NAME_KEYS = tuple(f"@{prefix}{name}" for prefix in ("", "rdf:", _RDF) for name in ("about", "nodeID", "ID"))
+
+
+def _name_node(record: Row) -> Row:
+    """Replace ``subject`` in a record without triples with the attribute that names the node.
+
+    ``subject`` stays a property, such as ``dc:subject``, if the record has such an attribute already or
+    if the value is not a single name.
+    """
+    subject = record.get("subject")
+    if isinstance(subject, (dict, list, tuple)) or any(record.get(key) is not None for key in _NODE_NAME_KEYS):
+        return record
+    named = {key: value for key, value in record.items() if key not in ("subject", "subject_type")}
+    if subject is not None:
+        if record.get("subject_type", "uri") == "uri":
+            named["@rdf:about"] = subject
+        else:
+            named["@rdf:nodeID"] = str(subject).removeprefix("_:")
+    return named
 
 
 def _add_content(elem, value):
@@ -328,9 +348,7 @@ class RDFXMLIterable(BaseFileIterable):
         else:
             # Write as regular XML
             desc = ET.Element("rdf:Description")
-            # Without triples, ``subject`` is a property like any other, such as ``dc:subject``.
-            skipped = ("subject", "subject_type") if self.parse_as_triples else ()
-            _add_content(desc, {key: value for key, value in record.items() if key not in skipped})
+            _add_content(desc, _name_node(record) if self.parse_as_triples else record)
 
         # An XML document has one root, so all records go into one rdf:RDF element.
         if not self._root_open:

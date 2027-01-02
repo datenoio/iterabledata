@@ -425,3 +425,44 @@ def test_attribute_keys_without_triples_in_the_default_mode(tmp_path):
         (row,) = source
     assert row["subject"] == "http://a/"
     assert [(t["predicate"], t["object"]) for t in row["triples"]] == [("name", "A")]
+
+
+@pytest.mark.parametrize(
+    "record,subject",
+    [
+        ({"subject": "http://example.org/alice"}, ("uri", "http://example.org/alice")),
+        ({"subject": 'a & "b"', "subject_type": "uri"}, ("uri", 'a & "b"')),
+        ({"subject": "http://a/", "@about": None}, ("uri", "http://a/")),
+        ({"subject": 5}, ("uri", "5")),
+        ({"subject": "_:b", "subject_type": "bnode"}, ("bnode", "_:b")),
+        ({"subject": None, "subject_type": "uri"}, ("bnode", "_:bnode_1")),
+    ],
+)
+def test_subject_without_triples_names_the_node(tmp_path, record, subject):
+    _, records = _write_and_read(tmp_path, [{**record, "name": "Alice"}])
+    assert _subjects(records) == [subject]
+    assert _triples(records[0]) == [("name", "literal", "Alice")]
+
+
+@pytest.mark.parametrize(
+    "key,name",
+    [
+        ("@about", ("uri", "n")),
+        ("@rdf:about", ("uri", "n")),
+        ("@{http://www.w3.org/1999/02/22-rdf-syntax-ns#}about", ("uri", "n")),
+        ("@nodeID", ("bnode", "_:n")),
+    ],
+)
+def test_subject_is_a_property_of_a_node_with_a_name(tmp_path, key, name):
+    _, records = _write_and_read(tmp_path, [{key: "n", "subject": "x"}])
+    assert _subjects(records) == [name]
+    assert _triples(records[0]) == [("subject", "literal", "x")]
+
+
+def test_subject_with_several_values_is_a_property(tmp_path):
+    _, records = _write_and_read(tmp_path, [{"subject": ["x", "y"]}, {"subject": {"#text": "z", "@lang": "en"}}])
+    assert [_triples(r) for r in records] == [
+        [("subject", "literal", "x"), ("subject", "literal", "y")],
+        [("subject", "literal", "z")],
+    ]
+    assert records[1]["triples"][0]["object_language"] == "en"

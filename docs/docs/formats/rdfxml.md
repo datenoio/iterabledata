@@ -50,6 +50,7 @@ Writing support:
 - Writes blank nodes with `rdf:nodeID`, as a subject and as an object, so they keep their names when the file is read.
   A record without `subject` is a blank node without a name
 - Writes nested descriptions as separate `Description` elements
+- A record without `triples` uses `subject` as the name of the node too: `rdf:about`, or `rdf:nodeID` if `subject_type` is `bnode`. The other keys are its properties. `subject` is a property itself with `parse_as_triples=False`, if the record has `@about`, `@nodeID` or `@ID`, or if the value is a list or a dictionary
 - Other records, such as those read with `parse_as_triples=False`, are written like [XML](xml.md#writing): `@name` keys become attributes, `#text` the text, lists repeated elements, and dictionaries nested elements. Attributes that RDF/XML defines get their prefix: `@about` is written as `rdf:about`, `@lang` as `xml:lang`. Other prefixes, as in `dc:title`, need a declaration in the record: `'@xmlns:dc': 'http://purl.org/dc/elements/1.1/'`
 
 ### Key Features

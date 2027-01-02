@@ -6,3 +6,8 @@
   - `@about`, `@resource` and the other attributes that RDF/XML defines get the prefix `rdf:`, and `@lang` gets
     `xml:`.
   - With `parse_as_triples=False`, `subject` is written. It was left out, so `dc:subject` was lost.
+- **RDF/XML output keeps the `subject` of records without `triples`.** A record such as
+  `{'subject': 'http://example.org/alice', 'name': 'Alice'}` was written without its subject, so it was read as a
+  blank node. It gets `rdf:about` now, or `rdf:nodeID` if `subject_type` is `bnode`.
+  - `subject` is written as a property if the record has `@about`, `@nodeID` or `@ID`, or if the value is a list or
+    a dictionary.
