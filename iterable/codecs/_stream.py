@@ -45,10 +45,10 @@ def close_base_file(codec: Any) -> None:
 def keep_original_fileobj(codec: Any, fileobj: Any) -> None:
     """Store the file object given to ``codec`` and where its data starts."""
     codec._original_fileobj = fileobj
-    codec._original_position = _position(fileobj) if fileobj is not None else None
+    codec._original_position = stream_position(fileobj) if fileobj is not None else None
 
 
-def _position(fileobj: Any) -> int | None:
+def stream_position(fileobj: Any) -> int | None:
     """Current position, or None for a file object that does not know it (a pipe)."""
     try:
         return int(fileobj.tell())

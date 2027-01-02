@@ -33,8 +33,8 @@ def _member_binary_stream(raw: typing.IO[bytes]) -> typing.IO[bytes]:
     """Return a well-behaved binary stream for a tar member.
 
     Members of seekable archives (``r:*``) are proper buffered readers and are
-    passed through. In stream mode (``r|*``, used for non-seekable sources such
-    as ``.tar.zst`` codec streams) the member object sits on tarfile's internal
+    passed through. In stream mode (``r|*``, used for non-seekable sources and
+    ``.tar.zst`` codec streams) the member object sits on tarfile's internal
     ``_Stream``, which breaks ``seekable()``/``TextIOWrapper`` and cannot be
     reset by format readers, so the member is buffered in memory. The archive
     itself is still processed one member at a time.
@@ -108,6 +108,10 @@ class TARIterable(BaseFileIterable):
         if fobj is None:
             raise ValueError("TARIterable requires a filename, stream, or codec")
         seekable = bool(getattr(fobj, "seekable", lambda: False)())
+        if getattr(self.codec, "id", lambda: None)() == "zst":
+            # Zstandard streams go back by decompressing again from the start of the archive, and
+            # members such as Parquet files go back several times.
+            seekable = False
         # "r:*" needs a seekable file; "r|*" reads strictly forward, which is
         # all this container needs (members are visited in archive order).
         tar_mode = "r:*" if seekable else "r|*"

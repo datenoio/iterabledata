@@ -1,9 +1,14 @@
 """Tests for FASTA format."""
 
+import gzip
+import io
 import os
 import tempfile
 
+import pytest
+
 from iterable.datatypes.fasta import FASTAIterable
+from iterable.exceptions import FormatParseError
 from iterable.helpers.detect import open_iterable
 
 
@@ -81,3 +86,33 @@ class TestFASTA:
             assert len(rows) == 0
         finally:
             os.unlink(path)
+
+
+class _Forward(io.StringIO):
+    """Text stream that cannot seek, such as a pipe."""
+
+    def seekable(self):
+        return False
+
+    def seek(self, *args):
+        raise io.UnsupportedOperation("underlying stream is not seekable")
+
+
+def test_fasta_stream_that_cannot_seek():
+    assert [row["id"] for row in FASTAIterable(stream=_Forward(">s1\nACGT\n>s2\nTT\n"))] == ["s1", "s2"]
+
+
+def test_fasta_undecodable_text_is_an_error(tmp_path):
+    path = tmp_path / "latin.fa"
+    path.write_bytes(b">s1\nACGT\n" * 3 + b">s2 prot\xe9ine\nTT\n")
+    with open_iterable(str(path)) as source, pytest.raises(FormatParseError, match="can't decode"):
+        list(source)
+
+
+def test_fasta_truncated_gzip_is_an_error(tmp_path):
+    path = tmp_path / "cut.fa.gz"
+    path.write_bytes(gzip.compress(b">s1\nACGT\n>s2\nTT\n")[:-10])
+    with open_iterable(str(path)) as source, pytest.raises(FormatParseError, match="end-of-stream"):
+        list(source)
+    with open_iterable(str(path), iterableargs={"on_error": "skip"}) as source:
+        assert [row["id"] for row in source] in ([], ["s1"])

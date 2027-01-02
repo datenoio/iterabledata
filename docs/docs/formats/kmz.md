@@ -17,7 +17,7 @@ KMZ is a ZIP archive that contains a KML document (typically `doc.kml`) plus opt
 
 ### Reading
 
-- Opens a `.kmz` ZIP (filename or in-memory stream bytes)
+- Opens a `.kmz` ZIP (filename, in-memory stream bytes, or a compressed file such as `.kmz.gz`)
 - Finds `doc.kml` / `kml.kml`, otherwise the first `.kml` member
 - Parses Placemarks with `lxml` (same conversion path as KML)
 - Yields GeoJSON-like features (`type`, `geometry`, `properties`); placemarks without geometry are skipped

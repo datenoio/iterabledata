@@ -5,6 +5,7 @@ from __future__ import annotations
 import typing
 
 from ..base import BaseCodec, BaseFileIterable
+from ..exceptions import FormatParseError
 from ..types import Row
 
 
@@ -49,8 +50,6 @@ class FASTAIterable(BaseFileIterable):
     def _yield_sequences(self) -> typing.Iterator[Row]:
         """Yield one dict per FASTA sequence (id, description, sequence)."""
         if self.fobj is not None:
-            if hasattr(self.fobj, "seek"):
-                self.fobj.seek(0)
             for rec in self._parse_fasta_lines(self.fobj):
                 yield rec
         elif self.filename is not None:
@@ -99,7 +98,10 @@ class FASTAIterable(BaseFileIterable):
         """Read single FASTA record."""
         try:
             row = next(self._iterator)
-            self.pos += 1
-            return row
-        except (StopIteration, EOFError, ValueError):
+        except FormatParseError:
+            raise
+        except (EOFError, ValueError) as e:
+            self._handle_parse_failure("The file is damaged or is not FASTA text", cause=e, row_number=self.pos + 1)
             raise StopIteration from None
+        self.pos += 1
+        return row

@@ -170,7 +170,7 @@ def detect_delimiter(filename=None, stream=None, encoding="utf8"):
         with open(filename, encoding=encoding) as f:
             line = f.readline()
     else:
-        # A codec stream such as zstandard cannot tell() or seek(); the caller then
+        # Some codec streams (snappy, LZO) cannot tell() or seek(); the caller then
         # reopens it (CSVIterable resets right after detecting the dialect).
         try:
             pos = stream.tell() if hasattr(stream, "tell") else None
@@ -426,7 +426,7 @@ class CSVIterable(BaseFileIterable):
     def _peek_lines(self, filename: str | None, count: int) -> list[str] | None:
         """The first ``count`` lines of the input, without consuming them; None if not possible.
 
-        A codec stream that cannot seek (zstandard) is read past them; ``__init__`` resets the
+        A codec stream that cannot seek (snappy, LZO) is read past them; ``__init__`` resets the
         source afterwards anyway.
         """
         if filename is not None:

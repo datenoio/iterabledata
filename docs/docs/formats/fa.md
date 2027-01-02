@@ -70,6 +70,8 @@ No format-specific extra.
 - No **ImportError** for missing third-party deps (stdlib parser)
 - Write mode does not produce records; format is registered **writable=False**
 - **I/O errors**: missing or unreadable files
+- **FormatParseError**: the file cannot be decoded or decompressed. `on_error='skip'` or `'warn'` gives the
+  records before the error
 - Malformed files may yield incomplete last records or skip empty content
 
 ## Related Formats

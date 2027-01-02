@@ -68,7 +68,8 @@ No format-specific extra.
 - No **ImportError** for missing third-party deps
 - Format is registered **writable=False**
 - **I/O errors**: missing or unreadable files
-- Truncated files stop at the last complete block
+- **FormatParseError**: the last block has fewer than four lines, or the file cannot be decoded or
+  decompressed. `on_error='skip'` or `'warn'` gives the records before the error
 
 ## Related Formats
 

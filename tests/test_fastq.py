@@ -1,9 +1,13 @@
 """Tests for FASTQ format."""
 
+import io
 import os
 import tempfile
 
+import pytest
+
 from iterable.datatypes.fastq import FASTQIterable
+from iterable.exceptions import FormatParseError
 from iterable.helpers.detect import open_iterable
 
 
@@ -69,3 +73,37 @@ class TestFASTQ:
             assert len(chunk) == 2
         finally:
             os.unlink(path)
+
+
+class _Forward(io.StringIO):
+    """Text stream that cannot seek, such as a pipe."""
+
+    def seekable(self):
+        return False
+
+    def seek(self, *args):
+        raise io.UnsupportedOperation("underlying stream is not seekable")
+
+
+def test_fastq_stream_that_cannot_seek():
+    source = FASTQIterable(stream=_Forward("@r1\nAA\n+\n!!\n@r2\nTT\n+\n##\n"))
+    assert [row["id"] for row in source] == ["r1", "r2"]
+
+
+def test_fastq_undecodable_text_is_an_error(tmp_path):
+    path = tmp_path / "latin.fq"
+    path.write_bytes(b"@r1 \xe9\nAA\n+\n!!\n")
+    with open_iterable(str(path)) as source, pytest.raises(FormatParseError, match="can't decode"):
+        list(source)
+
+
+@pytest.mark.parametrize("lines", [1, 2, 3])
+def test_fastq_incomplete_last_record_is_an_error(tmp_path, lines):
+    path = tmp_path / "cut.fq"
+    path.write_text("@r1\nAA\n+\n!!\n" + "".join(["@r2\n", "TT\n", "+\n"][:lines]))
+    with open_iterable(str(path)) as source:
+        assert source.read()["id"] == "r1"
+        with pytest.raises(FormatParseError, match="'r2' is incomplete"):
+            source.read()
+    with open_iterable(str(path), iterableargs={"on_error": "skip"}) as source:
+        assert [row["id"] for row in source] == ["r1"]

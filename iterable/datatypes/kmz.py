@@ -83,6 +83,9 @@ class KMZIterable(BaseFileIterable):
 
         if self._use_stream and getattr(self, "_kmz_bytes", None):
             zip_src: str | io.BytesIO = io.BytesIO(self._kmz_bytes)
+        elif self.codec is not None and self.fobj is not None:
+            # A ZIP archive is read from its end, and not every codec stream can seek there.
+            zip_src = io.BytesIO(self.fobj.read())
         elif self.filename:
             zip_src = self.filename
         else:
@@ -95,9 +98,11 @@ class KMZIterable(BaseFileIterable):
                 with zf.open(kml_name) as kml_file:
                     kml_bytes = kml_file.read()
         except zipfile.BadZipFile as e:
-            src = self.filename or "stream"
+            filename = self.filename or getattr(self.codec, "filename", None)
             raise FormatParseError(
-                format_id="kmz", message=f"Invalid KMZ file (not a valid ZIP): {src}", filename=self.filename
+                format_id="kmz",
+                message=f"Invalid KMZ file (not a valid ZIP): {filename or 'stream'}",
+                filename=filename,
             ) from e
 
         self.features = read_placemarks(self, io.BytesIO(kml_bytes))
