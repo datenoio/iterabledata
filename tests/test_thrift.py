@@ -175,11 +175,39 @@ class SlotsPerson:
     write = Person.write
 
 
+class FrozenAddress:
+    """What the Thrift compiler generates for a struct with the annotation ``python.immutable``."""
+
+    def __init__(self, city=None, lat=None):
+        super().__setattr__("city", city)
+        super().__setattr__("lat", lat)
+
+    def __setattr__(self, *args):
+        raise TypeError("can't modify immutable instance")
+
+    @classmethod
+    def read(cls, iprot):
+        return iprot.readStruct(cls, cls.thrift_spec, True)
+
+    def write(self, oprot):
+        oprot.writeStruct(self, self.thrift_spec)
+
+
+class Trip(Struct):
+    pass
+
+
 if HAS_THRIFT:
     Address.thrift_spec = (
         None,
         (1, TType.STRING, "city", "UTF8", None),
         (2, TType.DOUBLE, "lat", None, None),
+    )
+    FrozenAddress.thrift_spec = Address.thrift_spec
+    Trip.thrift_spec = (
+        None,
+        (1, TType.STRUCT, "start", [FrozenAddress, FrozenAddress.thrift_spec], None),
+        (2, TType.LIST, "stops", (TType.STRUCT, [FrozenAddress, FrozenAddress.thrift_spec], True), None),
     )
     OtherAddress.thrift_spec = (*Address.thrift_spec, (3, TType.STRING, "street", "UTF8", None))
     Customer.thrift_spec = (
@@ -370,3 +398,26 @@ def test_struct_with_slots(tmp_path):
     assert _read(path, struct_class=SlotsPerson) == ROWS
     with pytest.raises(WriteError, match="nope"):
         _write(path, {"id": 1, "nope": 1}, struct_class=SlotsPerson)
+
+
+@pytest.mark.skipif(not HAS_THRIFT, reason="Thrift library not available")
+def test_immutable_struct_is_read(tmp_path):
+    """Its ``read()`` is a class method that returns a new struct; the fields were all None."""
+    path = tmp_path / "addresses.thrift"
+    rows = [{"city": "Rome", "lat": 41.9}, {"city": "Paris", "lat": None}]
+    _write(path, *rows, struct_class=Address)
+    assert _read(path, struct_class=FrozenAddress) == rows
+
+    path.write_bytes(path.read_bytes()[:-1])
+    with pytest.raises(FormatParseError):
+        _read(path, struct_class=FrozenAddress)
+    assert _read(path, struct_class=FrozenAddress, on_error="skip") == rows[:1]
+
+
+@pytest.mark.skipif(not HAS_THRIFT, reason="Thrift library not available")
+def test_nested_immutable_structs_round_trip(tmp_path):
+    path = tmp_path / "trips.thrift"
+    _write(path, {"start": FrozenAddress(city="Rome"), "stops": [FrozenAddress(city="Paris")]}, struct_class=Trip)
+    (row,) = _read(path, struct_class=Trip)
+    assert row["start"].city == "Rome"
+    assert [stop.city for stop in row["stops"]] == ["Paris"]

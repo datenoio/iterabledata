@@ -110,7 +110,8 @@ struct MyStruct {
    not supported
 6. **Nested structs**: Dictionaries are not converted to nested structs, and nested structs are not converted to
    dictionaries
-7. **Immutable structs**: A struct with the annotation `python.immutable` cannot be the `struct_class`
+7. **Immutable structs**: A struct with the annotation `python.immutable` can be the `struct_class` for reading, but
+   not for writing. Nested structs can be immutable in both
 
 ## Compression Support
 

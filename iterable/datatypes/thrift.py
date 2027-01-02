@@ -110,10 +110,13 @@ class ThriftIterable(BaseFileIterable):
             while transport.cstringio_buf.tell() < len(data):
                 struct = self.struct_class()
                 try:
-                    struct.read(protocol)
+                    # The read() of an immutable struct is a class method that returns a new struct.
+                    result = struct.read(protocol)
                 except Exception as e:
                     failure = failure or e
                     break
+                if isinstance(result, self.struct_class):
+                    struct = result
                 messages.append({field: getattr(struct, field) for field in _field_names(struct)})
             if failure is not None:
                 self._handle_parse_failure(
