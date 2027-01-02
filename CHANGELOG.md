@@ -140,10 +140,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - A property that occurs once in a feature is still a single value, so a file can have both forms. Converting
     such a file to Parquet raises `WriteError`, as it does for XML; `is_flatten=True` writes the properties as
     text. The GML writer writes a list as one text, `['shop', 'flat']`.
-- **GML properties named `location` or `geometry` are no longer lost.** Elements with these names, and with
-  `geometryProperty`, `boundedBy`, `Point` and the other names of geometries, were left out whatever they had,
-  without an error. Now they are left out only if they hold just a GML geometry or nothing. So the records read
-  from affected files get more properties: `<app:location>Berlin</app:location>` gives `{"location": "Berlin"}`.
 - The KML documentation no longer lists `prefix_strip`. It never had an effect, because the names of KML
   elements do not get into the features. The argument is still accepted.
 - Reading an `.xml` file without `tagname` says that the parameter is required and how to pass it. The
