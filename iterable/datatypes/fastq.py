@@ -5,6 +5,7 @@ from __future__ import annotations
 import typing
 
 from ..base import BaseCodec, BaseFileIterable
+from ..exceptions import FormatParseError
 from ..types import Row
 
 
@@ -49,8 +50,6 @@ class FASTQIterable(BaseFileIterable):
     def _yield_reads(self) -> typing.Iterator[Row]:
         """Yield one dict per FASTQ read (id, sequence, quality, description)."""
         if self.fobj is not None:
-            if hasattr(self.fobj, "seek"):
-                self.fobj.seek(0)
             for rec in self._parse_fastq_lines(self.fobj):
                 yield rec
         elif self.filename is not None:
@@ -77,6 +76,11 @@ class FASTQIterable(BaseFileIterable):
                 next(line_iter)  # plus line
                 quality = next(line_iter).rstrip("\r\n")
             except StopIteration:
+                self._handle_parse_failure(
+                    f"The last record {rec_id!r} is incomplete: a record has four lines",
+                    row_number=self.pos + 1,
+                    original_line=id_line,
+                )
                 break
             yield {
                 "id": rec_id,
@@ -97,7 +101,10 @@ class FASTQIterable(BaseFileIterable):
         """Read single FASTQ record."""
         try:
             row = next(self._iterator)
-            self.pos += 1
-            return row
-        except (StopIteration, EOFError, ValueError):
+        except FormatParseError:
+            raise
+        except (EOFError, ValueError) as e:
+            self._handle_parse_failure("The file is damaged or is not FASTQ text", cause=e, row_number=self.pos + 1)
             raise StopIteration from None
+        self.pos += 1
+        return row

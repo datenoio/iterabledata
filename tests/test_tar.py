@@ -1,5 +1,6 @@
 """Tests for the TAR multi-file container."""
 
+import gzip
 import io
 import tarfile
 
@@ -111,6 +112,99 @@ class TestTAR:
     def test_open_write_mode_rejected(self):
         with pytest.raises(WriteNotSupportedError):
             TARIterable("fixtures/2cols6rows.tar", mode="w")
+
+
+def _write_tar(path, members):
+    with tarfile.open(str(path), "w") as tar:
+        for name, payload in members.items():
+            info = tarfile.TarInfo(name=name)
+            info.size = len(payload)
+            tar.addfile(info, io.BytesIO(payload))
+    return str(path)
+
+
+class TestTARMemberReaders:
+    """Members of formats with and without an ``encoding`` argument."""
+
+    def test_json_member(self, tmp_path):
+        archive = _write_tar(tmp_path / "a.tar", {"m.json": b'[{"a": 1}, {"a": 2}]'})
+        with open_iterable(archive) as source:
+            assert list(source) == [{"a": 1, "_member": "m.json"}, {"a": 2, "_member": "m.json"}]
+
+    def test_compressed_json_member(self, tmp_path):
+        archive = _write_tar(tmp_path / "a.tar", {"m.json.gz": gzip.compress(b'[{"a": 1}, {"a": 2}]')})
+        with open_iterable(archive) as source:
+            expected = [{"a": 1, "_member": "m.json.gz"}, {"a": 2, "_member": "m.json.gz"}]
+            assert list(source) == expected
+            source.reset()
+            assert list(source) == expected
+
+    def test_json_and_csv_members(self, tmp_path):
+        members = {
+            "1.json": b'[{"id": 1}]',
+            "2.csv": b"id,name\n2,b\n",
+            "3.json.gz": gzip.compress(b'[{"id": 3}]'),
+            "4.csv.gz": gzip.compress(b"id,name\n4,d\n"),
+        }
+        archive = _write_tar(tmp_path / "a.tar", members)
+        with open_iterable(archive) as source:
+            assert list(source) == [
+                {"id": 1, "_member": "1.json"},
+                {"id": "2", "name": "b", "_member": "2.csv"},
+                {"id": 3, "_member": "3.json.gz"},
+                {"id": "4", "name": "d", "_member": "4.csv.gz"},
+            ]
+
+    def test_compressed_tarball_with_json_members(self, tmp_path):
+        """A TAR stream that cannot seek gives the same records."""
+        members = {"1.json": b'[{"id": 1}]', "2.json.gz": gzip.compress(b'[{"id": 2}]')}
+        path = _write_tar(tmp_path / "a.tar", members)
+        with open(path, "rb") as plain, gzip.open(f"{path}.gz", "wb") as compressed:
+            compressed.write(plain.read())
+        with open_iterable(f"{path}.gz") as source:
+            assert [row["id"] for row in source] == [1, 2]
+
+    @pytest.mark.parametrize("name", ["m.json", "m.json.gz", "m.csv", "m.csv.gz"])
+    def test_encoding_is_used(self, tmp_path, name):
+        text = '[{"name": "Анна"}]' if ".json" in name else "name\nАнна\n"
+        payload = text.encode("cp1251")
+        archive = _write_tar(tmp_path / "a.tar", {name: gzip.compress(payload) if name.endswith(".gz") else payload})
+        with open_iterable(archive, iterableargs={"encoding": "cp1251"}) as source:
+            assert list(source) == [{"name": "Анна", "_member": name}]
+
+    @pytest.mark.parametrize("compress", [False, True], ids=["plain", "gz"])
+    @pytest.mark.parametrize(
+        ("fixture", "module"),
+        [
+            ("sample.bed", None),
+            ("sample.gff3", None),
+            ("sample.gtf", None),
+            ("2cols6rows.kml", "lxml"),
+            ("2cols6rows.parquet", "pyarrow"),
+            ("2cols6rows.xls", "xlrd"),
+            ("2cols6rows.xlsx", "openpyxl"),
+        ],
+    )
+    def test_same_records_as_the_file(self, tmp_path, fixture, module, compress):
+        if module is not None:
+            pytest.importorskip(module)
+        with open_iterable(f"fixtures/{fixture}") as source:
+            expected = list(source)
+        with open(f"fixtures/{fixture}", "rb") as f:
+            payload = f.read()
+        name = f"{fixture}.gz" if compress else fixture
+        archive = _write_tar(tmp_path / "a.tar", {name: gzip.compress(payload) if compress else payload})
+        with open_iterable(archive, iterableargs={"member_key": None}) as source:
+            assert list(source) == expected
+        assert expected
+
+    def test_reader_with_keyword_arguments_gets_no_encoding(self, tmp_path):
+        """``DuckDBIterable`` takes ``**kwargs`` but refuses ``encoding``; the error names the real reason."""
+        pytest.importorskip("duckdb")
+        archive = _write_tar(tmp_path / "a.tar", {"m.duckdb.gz": gzip.compress(b"")})
+        with open_iterable(archive) as source:
+            with pytest.raises(ValueError, match="requires a filename"):
+                source.read()
 
 
 class TestTARSafety:

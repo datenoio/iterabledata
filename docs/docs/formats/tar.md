@@ -60,13 +60,15 @@ with open_iterable('dataset.tar', iterableargs={'member_key': None}) as source:
 
 - `members` (str | list[str]): Exact member name(s) or glob pattern(s) to read. Default: all data members
 - `member_key` (str | None): Record key holding the member name (default: `_member`; `None` disables tagging)
-- `encoding` (str): Text encoding for text members (default: `utf8`)
+- `encoding` (str): Text encoding for text members, plain or compressed (default: `utf8`)
 
 ## Limitations
 
 1. **Read-only**: Writing TAR archives is not supported
 2. **Member order**: Members are read strictly in archive order (stream-friendly)
 3. **Undetected members are skipped**: Only members with recognizable data formats are read
+4. **Formats that need a file name**: Members are not extracted to disk, so formats such as SQLite, DuckDB,
+   Shapefile, NumPy, SPSS and Stata raise an error. Use `members` to select other members
 
 
 ## Error Handling

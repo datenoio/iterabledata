@@ -355,3 +355,15 @@ class TestWARC:
 
         # Note: We don't assert that http_headers must be found, as the test fixture
         # may not contain HTTP response/request records, but if they exist, they should be extracted
+
+    def test_read_codec_over_file_object(self, tmp_path):
+        """A codec made with a file object, as for a member of a TAR archive, is read and reset."""
+        path = str(tmp_path / "test.warc.gz")
+        with WARCIterable(codec=GZIPCodec(path, mode="wb"), mode="w") as target:
+            target.write({"rec_type": "resource", "url": "http://example.com/", "content": "text"})
+        with open(path, "rb") as stream:
+            source = WARCIterable(codec=GZIPCodec(fileobj=stream, mode="r"))
+            assert len(list(source)) == 1
+            source.reset()
+            assert len(list(source)) == 1
+            source.close()

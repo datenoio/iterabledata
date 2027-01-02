@@ -17,7 +17,8 @@ DXF (Drawing Exchange Format) is Autodesk’s CAD interchange format for 2D/3D d
 
 ### Reading
 
-- Opens via `ezdxf.readfile` (filename preferred) or `ezdxf.read` for streams
+- Opens via `ezdxf.readfile` (filename preferred) or `ezdxf.read` for streams and compressed files; binary DXF
+  needs a filename
 - Iterates modelspace entities
 - Common fields: `dxftype`, `layer`, `color`, `handle`
 - Type-specific fields for LINE, CIRCLE, ARC, POINT, TEXT, LWPOLYLINE, POLYLINE

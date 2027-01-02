@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime
+import io
 import typing
 from typing import Any
 
@@ -8,7 +9,7 @@ import xlrd
 from xlrd import open_workbook
 
 from ..base import DEFAULT_BULK_NUMBER, BaseCodec, BaseFileIterable
-from ..helpers.sheets import resolve_page, sheet_options
+from ..helpers.sheets import document_source, resolve_page, sheet_options
 
 
 def read_row_keys(rownum, ncols, sheet):
@@ -74,7 +75,11 @@ class XLSIterable(BaseFileIterable):
         """Reopen file and open sheet"""
         super().reset()
         self.pos = self.start_line
-        self.workbook = open_workbook(self.filename)
+        source = document_source(self)
+        if isinstance(source, io.BytesIO):
+            self.workbook = open_workbook(file_contents=source.getvalue())
+        else:
+            self.workbook = open_workbook(source)
         self.sheet = self.workbook.sheet_by_index(resolve_page(self.page, self.workbook.sheet_names()))
         if self.extracted_keys:
             self.keys = read_row_keys(self.pos, self.sheet.ncols, self.sheet)

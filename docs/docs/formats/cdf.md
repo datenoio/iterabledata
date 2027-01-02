@@ -27,7 +27,7 @@ Read NASA Common Data Format (CDF) files as one dict per record index across var
 
 ### Reading
 
-- Opens a local filename (or a file object with a `name` attribute); bare streams without a path are not supported
+- Opens a local filename or an open file; other streams, compressed files and members of TAR archives are not supported
 - Iterates by record index across CDF variables
 - Keys are variable names; values are Python scalars or lists (NumPy/CDF types are converted)
 - `list_tables()` returns variable names

@@ -15,6 +15,7 @@ from typing import Any
 
 from ..base import BaseCodec, BaseFileIterable
 from ..exceptions import ReadError, WriteNotSupportedError
+from ..helpers.streams import stream_path
 
 
 def _to_python(val: Any) -> Any:
@@ -67,12 +68,10 @@ class CDFIterable(BaseFileIterable):
         super().reset()
         self.pos = 0
         if self.mode == "r":
-            path = self.filename
-            if not path and hasattr(self.fobj, "name"):
-                path = self.fobj.name
+            path = self.filename or stream_path(self.fobj)
             if not path:
                 raise ReadError(
-                    "CDF reading requires a filename or a file object with a name attribute",
+                    "CDF reading requires a filename or an open file; other streams and codecs are not supported",
                     filename=None,
                     error_code="RESOURCE_REQUIREMENT_NOT_MET",
                 )

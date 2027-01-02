@@ -366,3 +366,29 @@ class TestMemoryWithCompression:
         # Gzipped CSV should still stream efficiently. All rows take more than 25MB.
         assert peak < 10.0, f"Gzipped CSV used {peak:.2f}MB, expected < 10MB"
         assert count == 100000
+
+    @pytest.mark.parametrize("name", ["test.csv", "test.jsonl"])
+    def test_zstandard_memory(self, tmp_path, name):
+        """Zstandard streams can seek, but reading forward must not keep the data"""
+        zstandard = pytest.importorskip("zstandard")
+        padding = "x" * 200
+        if name.endswith("csv"):
+            content = "name,age\n" + "".join(f"Person{i}{padding},{20 + i}\n" for i in range(100000))
+        else:
+            content = "".join(f'{{"name": "Person{i}{padding}", "age": {20 + i}}}\n' for i in range(100000))
+        zst_file = tmp_path / f"{name}.zst"
+        zst_file.write_bytes(zstandard.ZstdCompressor().compress(content.encode()))
+
+        def read_compressed():
+            count = 0
+            with open_iterable(zst_file) as source:
+                for _ in source:
+                    count += 1
+            return count
+
+        read_compressed()  # import the modules before the measurement
+        _, peak, count = measure_python_memory(read_compressed)
+
+        # The decompressed text alone takes more than 20MB.
+        assert peak < 10.0, f"{name}.zst used {peak:.2f}MB, expected < 10MB"
+        assert count == 100000

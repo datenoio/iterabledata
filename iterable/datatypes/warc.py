@@ -60,8 +60,9 @@ class WARCIterable(BaseFileIterable):
         if self.mode == "r":
             # For reading, initialize ArchiveIterator
             if self.codec is not None:
-                # Ensure codec is opened, reset if already open to start from beginning
-                if self.codec._fileobj is None:
+                # Ensure codec is opened, reset if already open to start from beginning.
+                # ``_fileobj`` of a codec that is not open yet can be the file object it was made with.
+                if self.codec._fileobj is None or self.archive_iterator is None:
                     self.codec.open()
                 else:
                     self.codec.reset()

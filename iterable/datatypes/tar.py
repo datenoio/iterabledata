@@ -13,6 +13,7 @@ components are skipped. Read-only.
 from __future__ import annotations
 
 import fnmatch
+import inspect
 import io
 import logging
 import posixpath
@@ -33,8 +34,8 @@ def _member_binary_stream(raw: typing.IO[bytes]) -> typing.IO[bytes]:
     """Return a well-behaved binary stream for a tar member.
 
     Members of seekable archives (``r:*``) are proper buffered readers and are
-    passed through. In stream mode (``r|*``, used for non-seekable sources such
-    as ``.tar.zst`` codec streams) the member object sits on tarfile's internal
+    passed through. In stream mode (``r|*``, used for non-seekable sources and
+    ``.tar.zst`` codec streams) the member object sits on tarfile's internal
     ``_Stream``, which breaks ``seekable()``/``TextIOWrapper`` and cannot be
     reset by format readers, so the member is buffered in memory. The archive
     itself is still processed one member at a time.
@@ -45,6 +46,14 @@ def _member_binary_stream(raw: typing.IO[bytes]) -> typing.IO[bytes]:
     except (AttributeError, OSError):
         pass
     return io.BytesIO(raw.read())
+
+
+def _takes_encoding(datatype_cls: type[BaseFileIterable]) -> bool:
+    """Whether the constructor of a reader names an ``encoding`` argument.
+
+    ``**kwargs`` is not enough: such readers pass it on to a constructor that can refuse ``encoding``.
+    """
+    return "encoding" in inspect.signature(datatype_cls.__init__).parameters
 
 
 class TARIterable(BaseFileIterable):
@@ -108,6 +117,10 @@ class TARIterable(BaseFileIterable):
         if fobj is None:
             raise ValueError("TARIterable requires a filename, stream, or codec")
         seekable = bool(getattr(fobj, "seekable", lambda: False)())
+        if getattr(self.codec, "id", lambda: None)() == "zst":
+            # Zstandard streams go back by decompressing again from the start of the archive, and
+            # members such as Parquet files go back several times.
+            seekable = False
         # "r:*" needs a seekable file; "r|*" reads strictly forward, which is
         # all this container needs (members are visited in archive order).
         tar_mode = "r:*" if seekable else "r|*"
@@ -155,14 +168,21 @@ class TARIterable(BaseFileIterable):
             return None
 
         member_fobj = _member_binary_stream(raw)
+        is_binary = getattr(datatype_cls, "datamode", "text") == "binary"
+        encoding_arg = {"encoding": self.encoding} if _takes_encoding(datatype_cls) else {}
         try:
             if codec_cls is not None:
                 codec = codec_cls(fileobj=member_fobj, mode="r")
-                return datatype_cls(codec=codec, mode="r", encoding=self.encoding)
-            if getattr(datatype_cls, "datamode", "text") == "binary":
+                if is_binary or encoding_arg:
+                    return datatype_cls(codec=codec, mode="r", **encoding_arg)
+                # The reader would decode the codec stream as UTF-8, so decode it here, as for a plain member.
+                codec.open()
+                text = codec.textIO(encoding=self.encoding)
+            elif is_binary:
                 return datatype_cls(stream=member_fobj, mode="r")
-            text = io.TextIOWrapper(member_fobj, encoding=self.encoding)
-            return datatype_cls(stream=text, mode="r", encoding=self.encoding)
+            else:
+                text = io.TextIOWrapper(member_fobj, encoding=self.encoding)
+            return datatype_cls(stream=text, mode="r", **encoding_arg)
         except ImportError as e:
             logger.warning("tar: skipping member %r (missing dependency: %s)", member.name, e)
             return None
