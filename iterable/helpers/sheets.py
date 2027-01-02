@@ -11,14 +11,14 @@ if TYPE_CHECKING:
 
 
 def document_source(iterable: BaseFileIterable) -> Any:
-    """What a spreadsheet library loads: the file name, or the decompressed document in memory.
+    """What a spreadsheet library loads: the file name, or the document of a stream or codec in memory.
 
     Spreadsheet documents are ZIP archives, which are read from their end. Codec streams cannot
     seek there, or only by decompressing everything first.
     """
     codec = iterable.codec
     if codec is None:
-        return iterable.filename
+        return iterable.filename if iterable.fobj is None else io.BytesIO(iterable.fobj.read())
     codec.open()
     try:
         return io.BytesIO(codec.fileobj().read())

@@ -303,3 +303,15 @@ def test_xlsx_empty_cells_are_none_and_extra_cells_are_kept(tmp_path):
     source = XLSXIterable(path, page=1)
     assert source.read_bulk(5) == rows
     source.close()
+
+
+def test_xlsx_open_stream():
+    from iterable.helpers.detect import open_iterable
+
+    with open("fixtures/2cols6rows.xlsx", "rb") as stream:
+        with open_iterable(stream, iterableargs={"format": "xlsx"}) as source:
+            rows = list(source)
+            source.reset()
+            assert list(source) == rows
+    with open_iterable("fixtures/2cols6rows.xlsx") as source:
+        assert list(source) == rows
