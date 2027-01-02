@@ -38,6 +38,8 @@ class _SnappyStreamReader(io.RawIOBase):
         self._pending = initial
         self._buffer = bytearray()
         self._eof = False
+        self._skip = 0  # bytes before the next chunk header that are not read yet
+        self._rest = b""  # start of a chunk header that is not read completely
 
     def readable(self) -> bool:
         return True
@@ -47,10 +49,22 @@ class _SnappyStreamReader(io.RawIOBase):
             chunk = self._pending or self._fileobj.read(_READ_CHUNK)
             self._pending = b""
             if not chunk:
+                # Some versions of python-snappy ignore an incomplete last chunk.
+                if self._skip or self._rest:
+                    raise EOFError("Compressed file ended before the end of the last Snappy chunk was reached")
                 self._eof = True
                 self._buffer += self._decompressor.flush()
                 break
+            self._follow(self._rest + chunk)
             self._buffer += self._decompressor.decompress(chunk)
+
+    def _follow(self, data: bytes) -> None:
+        """Find where the last chunk ends. A chunk has a type byte, a 3-byte size and its data."""
+        pos, end = self._skip, len(data)
+        while pos + 4 <= end:
+            pos += 4 + int.from_bytes(data[pos + 1 : pos + 4], "little")
+        self._rest = data[pos:]
+        self._skip = max(pos - end, 0)
 
     def readinto(self, b) -> int:
         self._fill()

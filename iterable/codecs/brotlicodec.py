@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 from typing import Any
 
 import brotli_file
@@ -9,6 +10,30 @@ from ._stream import close_base_file, get_underlying_fileobj
 from .profiles import profile_options, resolve_profile
 
 BROTLI_DEFAULT_COMPRESSION_LEVEL = 11
+
+
+class _BrotliDecompressor(brotli_file._BrotliDecompressor):
+    """Decompressor that knows if its input ends inside a stream. An empty file does not."""
+
+    started = False
+
+    def decompress(self, raw: bytes, size: int) -> bytes:
+        self.started = self.started or bool(raw)
+        return super().decompress(raw, size)
+
+    @property
+    def truncated(self) -> bool:
+        return self.started and not self.decompressor.is_finished()
+
+
+class _BrotliReader(brotli_file._BrotliReader):
+    """``brotli_file`` takes the end of the file for the end of the data, also inside a stream."""
+
+    def read(self, size: int = -1) -> bytes:
+        data = super().read(size)
+        if not data and size != 0 and self._decompressor.truncated:
+            raise EOFError("Compressed file ended before the end of the Brotli stream was reached")
+        return data
 
 
 class BrotliCodec(BaseCodec):
@@ -36,6 +61,8 @@ class BrotliCodec(BaseCodec):
     def open(self) -> brotli_file.BrotliFile:
         source = get_underlying_fileobj(self, brotli_file.BrotliFile) or self.filename
         self._fileobj = brotli_file.open(source, mode=self.mode, quality=self.compression_level)
+        if self._fileobj.readable():
+            self._fileobj._buffer = io.BufferedReader(_BrotliReader(self._fileobj.fileobj, _BrotliDecompressor))
         return self._fileobj
 
     def close(self):
