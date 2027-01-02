@@ -40,7 +40,26 @@ AI assistants in Cursor can use project skills in **`.cursor/skills/`**:
 - Lint and format: `ruff check iterable tests && ruff format --check iterable tests`
 - Include tests for new behavior
 - Update docs when changing public APIs
+- Add user-visible changes as a fragment in [`changelog.d/`](changelog.d/README.md), not in `CHANGELOG.md`
 - Describe changes clearly in the PR
+
+## Continuous integration
+
+`.github/workflows/ci.yml` has two sizes:
+
+| Set | Runs on | Jobs |
+| --- | --- | --- |
+| Fast | pull requests, pushes to `main` | `quality`, `test` (Linux 3.10 and 3.13, Windows 3.12), `install-variants`, `performance-gate` |
+| Full | every night, `gh workflow run ci.yml --ref <branch>` | the fast set, `test` on Linux, macOS and Windows with Python 3.10 to 3.13, `benchmarks` |
+
+- The organization can run 20 jobs at a time, 5 of them on macOS. With 29 jobs for each pull request, ten
+  parallel pull requests waited 20 to 50 minutes for runners while no job took longer than 4 minutes. Add a
+  check as a step of an existing job, or to the full set, rather than as a new job.
+- A new push to a pull request cancels its previous run.
+- `docs.yml` builds the documentation site only for pull requests that change `docs/`. `security.yml` makes
+  weekly reports; the blocking Bandit and pip-audit checks are in the `quality` job.
+- The nightly run can find a failure that the pull request did not show. Run the full set before you merge a
+  change that depends on the operating system or the Python version, and before a release.
 
 ## LLM / agent consumers
 
@@ -56,8 +75,8 @@ AI assistants in Cursor can use project skills in **`.cursor/skills/`**:
 Committed files under `tests/fixtures/` are read-only inputs. Write tests to
 `tmp_path`; the test harness also runs legacy round trips in a disposable copy
 and CI fails if tracked fixtures change. For a minimal environment run
-`pytest --no-cov`; representative optional families are exercised with
-`.[parquet]`, `.[geospatial]`, `.[alignment,bio]`, and `.[compression]`.
+`pytest -n auto --no-cov`. `python dev/scripts/optional_families.py` tests the
+optional format families, each in an environment with only its own extras.
 
 Before a release, validate the exact artifacts with `python -m build`,
 `python -m twine check dist/*`, `check-wheel-contents`, and
@@ -70,12 +89,12 @@ Coverage floors rise in reviewed stages; only Stage 1 is enforced today.
 
 - **Stage 1 — global floor 50 (enforced).** `fail_under = 50` in
   `pyproject.toml` `[tool.coverage.report]` is enforced by pytest-cov on the
-  full-dev-env CI matrix legs. The base-env leg and the per-family jobs pass
-  `--cov-fail-under=0` because missing extras make their totals unrepresentative.
+  Linux, Python 3.13 test job. The family runs pass `--cov-fail-under=0` because
+  missing extras make their totals unrepresentative.
 - **Stage 2 — per-family targets (advisory, not enforced).** The
-  `optional-family-smoke` CI jobs run their tests under serial coverage, print a
-  `term-missing` report scoped to the family modules, and upload coverage
-  artifacts (`coverage-<family>`). Reference numbers measured locally with
+  `install-variants` CI job runs `dev/scripts/optional_families.py`, which prints a
+  `term-missing` report scoped to the modules of each family. The job uploads the
+  XML files as the `coverage-families` artifact. Reference numbers measured locally with
   bounded serial runs (full dev extras installed):
 
   | family | tests | measured | advisory floor |
@@ -90,9 +109,9 @@ Coverage floors rise in reviewed stages; only Stage 1 is enforced today.
 - **Stage 3 — aspiration.** Raise the global floor toward 60 once the family
   floors hold in CI; bump `fail_under` only after a reviewed measurement.
 
-Never combine `pytest -n auto` (xdist) with coverage: `tests/conftest.py`
-chdirs to a disposable runtime root in `pytest_configure`, which scatters
-per-worker coverage data. Coverage runs are always serial.
+Coverage works with `pytest -n auto` (xdist) and gives the same result as a
+serial run. This depends on `tests/conftest.py` changing to its disposable
+runtime root only after pytest-cov and xdist have started; keep that order.
 
 ## Static analysis gates and ratchets
 
@@ -107,7 +126,7 @@ per-worker coverage data. Coverage runs are always serial.
   `iterable/*.py` against the base ref (default `origin/main`, fallback
   `main`) and fails if mypy reports errors in the changed files. In CI it is
   `continue-on-error: true` for now and needs full git history
-  (`actions/checkout` with `fetch-depth: 0`, already set on the lint job).
+  (`actions/checkout` with `fetch-depth: 0`, already set on the `quality` job).
 - **Full-package mypy ratchet (advisory).** `python dev/scripts/mypy_ratchet.py`
   compares against `dev/mypy_baseline.txt`.
 - **Pydocstyle gate (blocking in CI).** Findings are cleared to **zero**

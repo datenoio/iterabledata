@@ -1,0 +1,39 @@
+name: Docs
+
+# Checks that the documentation site builds. Only pull requests that change it
+# need this; deploy-docs.yml builds and publishes the site from main.
+on:
+  pull_request:
+    branches: [ main, master, develop ]
+    paths:
+      - 'docs/**'
+      - '.github/workflows/docs.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  docs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '20'
+        cache: 'npm'
+        cache-dependency-path: docs/package-lock.json
+
+    - name: Install dependencies
+      working-directory: ./docs
+      run: npm ci
+
+    - name: Build documentation site (blocking)
+      working-directory: ./docs
+      run: npm run build

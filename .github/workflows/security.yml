@@ -1,10 +1,8 @@
 name: Security
 
+# Advisory reports only. The blocking Bandit and pip-audit checks run on every
+# pull request in the quality job of ci.yml.
 on:
-  push:
-    branches: [ main, master, develop ]
-  pull_request:
-    branches: [ main, master, develop ]
   schedule:
     # Run weekly on Monday at 6 AM UTC
     - cron: '0 6 * * 1'
