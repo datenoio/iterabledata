@@ -21,6 +21,8 @@ by its number. In recovery mode the helpers therefore change the data before the
   such as ``&nbsp;`` is a fatal mistake.
 - They escape an ``&`` that does not start a reference, which is always a fatal mistake, and the
   ``&`` of an unknown entity in an attribute, which libxml2 leaves out.
+- They write the ``>`` of a ``]]>`` in a text as a number. libxml2 leaves out the text before a ``]]>`` that
+  does not end a CDATA section, often back to the last tag.
 """
 
 from __future__ import annotations
@@ -63,18 +65,22 @@ _NUMBER_REFERENCE = re.compile("&#[0-9]+;")
 _RECENT_SIZE = 1 << 20
 # The longest name that libxml2 accepts. A longer one without a ";" is not read to its end.
 _MAX_NAME = 50000
-# Every "&" except those of the predefined entities and of most character references, and the start of
-# the parts of a document in which it has no meaning. In the document type also what is needed to find
-# its end.
+# Encodings in which the byte of a "]" can also be the second one of a character.
+_TWO_BYTES = re.compile("big5|gb18030|gbk|johab|shift_jis|cp932|cp950")
+# Every "&" except those of the predefined entities and of most character references, every "]]>" that
+# does not end a CDATA section, and the start of the parts of a document in which both have no meaning. In
+# the document type also what is needed to find its end.
 _AMPERSAND = re.compile(
     r"&(?!(?:amp|lt|gt|quot|apos|#0*(?:[1-9][0-9]{2,3}|3[2-9]|[4-9][0-9])"
     r"|#x0*(?:[1-9a-fA-F][0-9a-fA-F]{2}|[2-9a-fA-F][0-9a-fA-F]));)"
 )
-_MARKUP = re.compile(rf"<(?:!(?:--|\[CDATA\[|DOCTYPE)|\?)|{_AMPERSAND.pattern}")
+_MARKUP = re.compile(rf"<(?:!(?:--|\[CDATA\[|DOCTYPE)|\?)|\]\]>|{_AMPERSAND.pattern}")
 _DOCTYPE_MARKUP = re.compile(r"<!--|<\?|[\"'\[\]>]")
 _MARKUP_END = {"<!--": "-->", "<![CDATA[": "]]>", "<?": "?>", '"': '"', "'": "'"}
-# Start of such a part, cut at the end of the data.
-_CUT_MARKUP = re.compile(r"<(?:!(?:-|\[[CDAT]*|D[OCTYP]*)?)?\Z")
+# Start of such a part, a tag or a "]]>", cut at the end of the data.
+_CUT_MARKUP = re.compile(r"(?:<(?:/|!(?:-|\[[CDAT]*|D[OCTYP]*)?)?|\]\]?)\Z")
+# An unescaped "<" before anything else is text.
+_TAG_START = re.compile(r"</?[A-Za-z_:\x80-\U0010ffff]")
 _REFERENCE = re.compile(
     r"&(?:#0*(?P<decimal>[0-9]{1,7})|#x0*(?P<hexadecimal>[0-9a-fA-F]{1,6})"
     r"|(?P<name>[A-Za-z_:\x80-\U0010ffff][-.:0-9A-Za-z_\x80-\U0010ffff]*));"
@@ -191,9 +197,9 @@ class _PrologReader:
 
 
 def _content_pattern(text: str) -> re.Pattern[str]:
-    """The fastest pattern that finds what matters for an "&" in ``text``, outside of the document type."""
+    """The fastest pattern that finds what matters in ``text``, outside of the document type."""
     # Looking for one character first is much faster.
-    if ("!" in text and "<!" in text) or ("?" in text and "<?" in text):
+    if ("!" in text and "<!" in text) or ("?" in text and "<?" in text) or ("]" in text and "]]>" in text):
         return _MARKUP
     return _AMPERSAND
 
@@ -205,6 +211,8 @@ def _tag_state(state: str | None, text: str, start: int, end: int) -> str | None
         None in a text, a quotation mark in the value of an attribute, "" elsewhere in a tag.
     """
     tag = text.rfind("<", start, end)
+    while tag >= 0 and not _TAG_START.match(text, tag):
+        tag = text.rfind("<", start, tag)
     if tag >= 0:
         # It is not allowed in the value of an attribute, so it starts a tag.
         state, start = "", tag + 1
@@ -259,7 +267,7 @@ def _last_error(errors: Any, start: int = 0) -> Any:
 
 
 class _ReferenceReader:
-    """File-like source for lxml that changes every reference and "&" the parser could leave out.
+    """File-like source for lxml that changes every reference, "&" and "]]>" that the parser cannot read.
 
     See the module description. Comments, CDATA sections, processing instructions and the document
     type stay as they are. So does the whole document in an encoding in which the byte of an "&"
@@ -274,7 +282,9 @@ class _ReferenceReader:
         self._encode: Any = None
         # Encoding of a text that has one character for each byte.
         self._encoding: str | None = None
-        # The end of the data that was read, if it is cut in a reference or in "<!--" and so on.
+        # The same if it is one of ``_TWO_BYTES``.
+        self._two_bytes = ""
+        # The end of the data that was read, if it is cut in a reference or in "<!--", "]]>" and so on.
         self._held = ""
         # What ends the comment, CDATA section and so on that the text is in.
         self._until = ""
@@ -338,12 +348,14 @@ class _ReferenceReader:
                 self._encoding = codecs.lookup(self._encoding).name
             except LookupError:
                 self._encoding = codec
+            if _TWO_BYTES.match(self._encoding):
+                self._two_bytes = self._encoding
         self._prolog = match["declaration"]
         self._decoder = codecs.getincrementaldecoder(codec)("surrogatepass")
         self._encode = lambda text: text.encode(codec, "surrogatepass")
 
     def _escape(self, text: str, final: bool) -> str:
-        """The next part of the document with each reference and "&" changed that the parser could leave out."""
+        """The next part of the document with each reference, "&" and "]]>" changed that the parser cannot read."""
         text = self._held + text
         pattern = _content_pattern(text)
         parts: list[str] = []
@@ -352,7 +364,7 @@ class _ReferenceReader:
         end = len(text)
         while True:
             if self._until:
-                found = text.find(self._until, position)
+                found = self._find_end(text, position)
                 if found < 0:
                     break
                 position = known = found + len(self._until)
@@ -372,6 +384,13 @@ class _ReferenceReader:
                 known = start
                 if not self._is_reference(_REFERENCE.match(text, start)):
                     parts += [self._change(text[done:position]), _ESCAPE]
+                    done = position
+            elif markup == "]]>":
+                self._tag = _tag_state(self._tag, text, known, start)
+                known = start
+                # In a tag the ">" ends it, and in the value of an attribute it is allowed.
+                if self._tag is None:
+                    parts += [self._change(text[done : position - 1]), _PREDEFINED["gt"]]
                     done = position
             elif markup in _MARKUP_END:
                 parts.append(self._change(text[done:start]))
@@ -403,9 +422,29 @@ class _ReferenceReader:
     def _cut(self, text: str, position: int) -> int:
         """Where the end of ``text`` starts that can be a part of markup; ``position`` or later."""
         if self._until:
-            return max(position, len(text) - len(self._until) + 1)
+            end = max(position, len(text) - len(self._until) + 1)
+            return self._character_start(text, position, end) if self._two_bytes else end
         match = _CUT_MARKUP.search(text, max(position, len(text) - 8))
         return match.start() if match else len(text)
+
+    @staticmethod
+    def _character_start(text: str, start: int, end: int) -> int:
+        """The last position up to ``end`` at which a character starts for sure, if one starts at ``start``."""
+        # A byte below 0x80 is the last one of a character.
+        while end > start and text[end - 1] >= "\x80":
+            end -= 1
+        return end
+
+    def _find_end(self, text: str, position: int) -> int:
+        """Where the end of the comment, CDATA section and so on starts; -1 if it is not in ``text[position:]``."""
+        found = text.find(self._until, position)
+        while self._two_bytes and found >= 0:
+            before = text[self._character_start(text, position, found) : found + 1].encode("latin-1")
+            if before.decode(self._two_bytes, "replace").endswith(self._until[0]):
+                break
+            # The first "]" is a part of another character.
+            found = text.find(self._until, found + 1)
+        return found
 
     def _read_doctype(self, text: str, start: int, end: int) -> None:
         """Follow the document type: ``text[start:end]`` is its start, its end or a square bracket."""

@@ -100,6 +100,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   KML, KMZ and GPX.
   - Files in UTF-32, ISO-2022 and HZ encodings are read as before.
   - An entity that the document type defines, such as `&co;`, is still left out in a text after such a mistake.
+- **XML-based files with an unescaped `]]>` keep their text.** The parser left out the text before a `]]>` that
+  does not end a CDATA section, often back to the last tag, without an error: `x ]]> y` was read as `]> y`. This
+  applies to XML, ZIP XML, IATI, RDF/XML, GML, KML, KMZ and GPX.
+  - Such a `]]>` no longer counts as a mistake. So an entity that the document type defines stays in a text after
+    it, and a truncated file whose last tag has the name of the root element raises `FormatParseError`.
+  - Files in Shift_JIS, GBK, GB18030 and Big5: a letter that has the byte of a `]`, followed by `]>`, no longer
+    counts as the end of a CDATA section. An `&` after it was read as `&#38;`.
+  - Files in UTF-32, ISO-2022 and HZ encodings are read as before.
 - **`prefix_strip=False` keeps the namespace prefixes in XML, ZIP XML and RDF/XML**
   (`parse_as_triples=False`), as documented. It had no effect.
   - Elements and attributes at every level have the names that the document has: `dc:title`, `@xml:lang`.
