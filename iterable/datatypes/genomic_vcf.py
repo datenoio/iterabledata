@@ -11,6 +11,7 @@ Reading streams variant by variant.
 
 from __future__ import annotations
 
+import errno
 import typing
 from typing import Any
 
@@ -23,7 +24,9 @@ except ImportError:
     HAS_PYSAM = False
 
 from ..base import BaseCodec, BaseFileIterable
+from ..exceptions import ReadError
 from ..types import Row
+from .sam import require_filename
 
 
 def _to_plain(value: Any) -> Any:
@@ -63,6 +66,9 @@ class GenomicVCFIterable(BaseFileIterable):
     """
 
     datamode = "binary"
+    # ``open_iterable()`` does not use this codec: pysam reads bgzip files itself. Add no other
+    # codec here: pysam ends the process with an abort when it opens a VCF compressed with xz.
+    archive_codec = "gz"
 
     def __init__(
         self,
@@ -78,8 +84,7 @@ class GenomicVCFIterable(BaseFileIterable):
             raise ImportError(
                 "Genomic VCF/BCF support requires 'pysam'. Install with: pip install iterabledata[bio]"
             ) from None
-        if filename is None:
-            raise ValueError("Genomic VCF format requires a filename (stream not supported)")
+        require_filename("Genomic VCF", filename, codec)
         super().__init__(filename, stream, codec=codec, mode=mode, binary=True, noopen=True, options=options)
         self._vfile = None
         self._iterator = None
@@ -91,11 +96,32 @@ class GenomicVCFIterable(BaseFileIterable):
         super().reset()
         self.pos = 0
         if self.mode == "r" and self.filename is not None:
-            # pysam auto-detects VCF (text/bgzf) vs BCF (binary) from content.
-            self._vfile = pysam.VariantFile(self.filename)
+            self._vfile = self._open_variants()
             self._iterator = iter(self._vfile)
         else:
             self._iterator = iter([])
+
+    def _open_variants(self) -> Any:
+        """Open the file with pysam, which detects VCF (text/bgzf) vs BCF (binary) from content."""
+        try:
+            return pysam.VariantFile(self.filename)
+        except NotImplementedError as exc:
+            # pysam needs the position in the file, which htslib does not have for plain gzip.
+            raise ReadError(
+                f"'{self.filename}' is compressed with gzip, and pysam reads only genomic VCF compressed with "
+                "bgzip. Compress it with bgzip: gunzip -c old.vcf.gz | bgzip > new.vcf.gz",
+                filename=self.filename,
+                error_code="BGZIP_REQUIRED",
+            ) from exc
+        except OSError as exc:
+            if exc.errno != errno.ENOEXEC:
+                raise
+            raise ReadError(
+                f"pysam finds neither VCF nor BCF in '{self.filename}'. If the file is compressed, decompress it "
+                "first: VCF can be compressed with bgzip only, and BCF is compressed already.",
+                filename=self.filename,
+                error_code="FORMAT_NOT_RECOGNIZED",
+            ) from exc
 
     @staticmethod
     def id() -> str:

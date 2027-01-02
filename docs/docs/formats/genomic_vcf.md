@@ -20,6 +20,7 @@ optional per-sample `FORMAT` fields. This format is **read-only**.
 ## File Extensions
 
 - `.vcf` - Variant Call Format (text; disambiguated from vCard by content)
+- `.vcf.gz` - Variant Call Format compressed with bgzip (disambiguated in the same way)
 - `.bcf` - Binary Call Format
 
 ## Implementation Details
@@ -32,6 +33,8 @@ optional per-sample `FORMAT` fields. This format is **read-only**.
   materialized in memory
 - Requires a file path; stream input is not supported (`pysam` needs a
   seekable/indexable file)
+- VCF must be compressed with **bgzip**, not with plain gzip or another codec.
+  To convert a file: `gunzip -c old.vcf.gz | bgzip > new.vcf.gz`
 
 ### Writing
 
@@ -81,6 +84,9 @@ No format-specific `iterableargs`. Pass a filename.
 
 - **ImportError**: Missing `pysam` — install with `pip install iterabledata[bio]`
 - **ValueError**: Stream / missing filename (`Genomic VCF format requires a filename`)
+- **ValueError**: Codec that `pysam` cannot read, such as `.vcf.bz2` — decompress the file first
+- **ReadError**: VCF compressed with plain gzip (compress it with bgzip), or a file that `pysam` does not
+  recognize as VCF or BCF, such as a BCF file that was compressed again
 - **WriteNotSupportedError**: Writing genomic VCF/BCF is not supported
 - **FileNotFoundError** / pysam errors: missing path or corrupt VCF/BCF
 

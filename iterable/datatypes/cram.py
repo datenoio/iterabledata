@@ -11,7 +11,7 @@ except ImportError:
 
 from ..base import BaseCodec, BaseFileIterable
 from ..types import Row
-from .sam import _segment_to_dict
+from .sam import _segment_to_dict, require_filename
 
 
 class CRAMIterable(BaseFileIterable):
@@ -28,8 +28,7 @@ class CRAMIterable(BaseFileIterable):
     ):
         if pysam is None:
             raise ImportError("CRAM support requires pysam. Install with: pip install iterabledata[alignment]")
-        if filename is None:
-            raise ValueError("CRAM format requires a filename")
+        require_filename("CRAM", filename, codec)
         self.reference_filename = reference_filename
         self._aln_file = None
         self._iterator = iter(())

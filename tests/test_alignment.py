@@ -1,5 +1,7 @@
 """Tests for BAM/SAM alignment formats (pysam)."""
 
+import gzip
+import io
 import os
 import tempfile
 
@@ -68,6 +70,41 @@ class TestSAM:
             assert len(chunk) >= 1
         finally:
             os.unlink(path)
+
+    @pytest.mark.parametrize("compress", ["gzip", "bgzip"])
+    @pytest.mark.parametrize("kwargs", [{}, {"format": "sam"}])
+    def test_sam_compressed(self, tmp_path, compress, kwargs):
+        plain = tmp_path / "x.sam"
+        plain.write_text(MINIMAL_SAM, encoding="utf-8")
+        path = tmp_path / "x.sam.gz"
+        if compress == "gzip":
+            path.write_bytes(gzip.compress(plain.read_bytes()))
+        else:
+            pysam.tabix_compress(str(plain), str(path))
+        with open_iterable(str(plain)) as src:
+            expected = list(src)
+        with open_iterable(str(path), **kwargs) as src:
+            assert isinstance(src, SAMIterable)
+            assert list(src) == expected
+            src.reset()
+            assert list(src) == expected
+
+
+@pytest.mark.skipif(not HAS_PYSAM, reason="pysam not installed")
+class TestWithoutFilename:
+    @pytest.mark.parametrize("name", ["x.sam.bz2", "x.bam.gz", "x.cram.gz"])
+    def test_codec_error_says_to_decompress(self, tmp_path, name):
+        """pysam reads only SAM with gzip: BAM and CRAM are compressed already."""
+        path = tmp_path / name
+        path.write_bytes(b"")
+        with pytest.raises(ValueError, match="codec not supported.*Decompress the file first"):
+            open_iterable(str(path))
+
+    @pytest.mark.parametrize("format_id", ["sam", "bam", "cram"])
+    def test_stream_is_refused(self, format_id):
+        """SAM and BAM streams gave no records and no error."""
+        with pytest.raises(ValueError, match="stream not supported"):
+            open_iterable(stream=io.BytesIO(MINIMAL_SAM.encode()), format=format_id)
 
 
 @pytest.mark.skipif(not HAS_PYSAM, reason="pysam not installed")

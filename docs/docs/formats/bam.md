@@ -65,7 +65,8 @@ Requires `pysam`.
 ## Error Handling
 
 - **ImportError**: missing `pysam` — install `iterabledata[alignment]` or `[bio]`
-- **ValueError**: neither filename nor stream provided (streams still unsupported for open)
+- **ValueError**: no filename provided (streams are not supported), or a BAM file that was compressed again, such as
+  `.bam.gz` — decompress the file first
 - **I/O / pysam errors**: corrupt BAM or missing index scenarios as raised by pysam
 - Format is registered **writable=False**
 

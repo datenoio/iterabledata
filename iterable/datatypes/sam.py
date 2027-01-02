@@ -16,6 +16,15 @@ from ..base import BaseCodec, BaseFileIterable
 from ..types import Row
 
 
+def require_filename(format_name: str, filename: str | None, codec: BaseCodec | None) -> None:
+    """Raise if there is no filename: pysam opens the file itself and reads neither streams nor codecs."""
+    if filename is not None:
+        return
+    if codec is not None:
+        raise ValueError(f"{format_name} format requires a filename (codec not supported). Decompress the file first.")
+    raise ValueError(f"{format_name} format requires a filename (stream not supported)")
+
+
 def _segment_to_dict(seg) -> Row:
     """Convert pysam AlignedSegment to dict of common fields."""
     qual = seg.query_qualities
@@ -39,6 +48,8 @@ class SAMIterable(BaseFileIterable):
     """SAM format: yields one dict per alignment (query_name, reference_*, cigar, etc.)."""
 
     datamode = "binary"
+    # ``open_iterable()`` does not use this codec: pysam reads gzip and bgzip files itself.
+    archive_codec = "gz"
 
     def __init__(
         self,
@@ -54,8 +65,7 @@ class SAMIterable(BaseFileIterable):
             raise ImportError(
                 "SAM support requires 'pysam'. Install with: pip install iterabledata[alignment]"
             ) from None
-        if filename is None and stream is None:
-            raise ValueError("SAM format requires a filename (stream not supported)")
+        require_filename("SAM", filename, codec)
         super().__init__(
             filename,
             stream,

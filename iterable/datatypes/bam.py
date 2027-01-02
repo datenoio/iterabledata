@@ -16,7 +16,7 @@ from ..base import BaseCodec, BaseFileIterable
 from ..types import Row
 
 # Reuse segment-to-dict from sam module to avoid duplication
-from .sam import _segment_to_dict
+from .sam import _segment_to_dict, require_filename
 
 
 class BAMIterable(BaseFileIterable):
@@ -38,8 +38,7 @@ class BAMIterable(BaseFileIterable):
             raise ImportError(
                 "BAM support requires 'pysam'. Install with: pip install iterabledata[alignment]"
             ) from None
-        if filename is None and stream is None:
-            raise ValueError("BAM format requires a filename (stream not supported)")
+        require_filename("BAM", filename, codec)
         super().__init__(
             filename,
             stream,
