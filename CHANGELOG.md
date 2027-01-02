@@ -80,9 +80,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     as in `geometry`.
   - GML: an element with both text and nested elements gives both, with the text in `#text`. It gave only the
     text: `<w>a<z>1</z></w>` was `{"w": "a"}` and is `{"w": {"w": {"z": "1", "#text": "a"}}}`.
-  - RDF/XML triples: a property with a nested description has an object of type `bnode` instead of an empty
-    `literal`. A property with both text and nested elements still gives the text.
+  - RDF/XML triples: a property with a nested description has this description as its object instead of an
+    empty `literal`. A property with both text and nested elements still gives the text.
   - An element with only white space still gives an empty text.
+- **RDF/XML triples connect nested descriptions and blank nodes.** The records read from existing files change:
+  - Blank nodes are named `_:bnode_1`, `_:bnode_2` and so on. The names are unique in a file and the same on
+    each read and after `reset()`. They were memory addresses: different nodes could share a name, and each
+    read gave other names. The names of two files are now often the same, so rename the nodes before you put
+    their records together.
+  - The object of a property with a nested description is the `subject` of this description, with type `uri` if
+    it has `rdf:about`. It was the name of a blank node that no record had.
+  - `rdf:nodeID="x"` gives the name `_:x`, on a description and on a property. It was ignored.
+  - A property with `rdf:parseType="Resource"` gives a record of its own, so these files give more records. Its
+    content was lost.
+  - A property with `rdf:parseType="Literal"` gives its XML content with the datatype `rdf:XMLLiteral`:
+    `some <b>bold</b> text` was `some`. Descriptions in this content are no longer records.
+  - The writer writes blank nodes as `rdf:nodeID` without `_:`, which is not valid there, also for objects, which
+    were written as text. Records without a `subject` are separate blank nodes instead of one resource `_:bnode`.
 - **XML-based files with an unescaped `&` keep their text.** `AT & T` was read as `AT  T`, and after the first
   such `&` the parser left out every `&amp;`, `&lt;` and `&gt;` in the rest of the file, also in other records,
   without an error. This applies to XML, ZIP XML, IATI, RDF/XML, GML, KML, KMZ and GPX.
