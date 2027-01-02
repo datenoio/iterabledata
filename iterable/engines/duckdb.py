@@ -1,22 +1,53 @@
 from __future__ import annotations
 
 import ast
+import gzip
 
 # Try to import pandas for optimized DataFrame conversions
 import importlib.util
 import os
 import typing
 import warnings
+import zlib
 
 import duckdb
 
 from ..base import BaseCodec, BaseFileIterable
+from ..codecs._zstd_frames import ZstdFrameTracker
 from ..exceptions import FormatNotSupportedError, FormatParseError, ReadError
 from ..helpers.parquet_dataset import ParquetDatasetFiles, escape_glob, find_dataset_files, is_glob_pattern
 
 HAS_PANDAS = importlib.util.find_spec("pandas") is not None
 
 DUCKDB_CACHE_SIZE = 1000
+
+_CHECK_BUFFER_SIZE = 1 << 20
+
+
+def _check_compressed_file(filename: str) -> None:
+    """Raise if a compressed file is truncated.
+
+    DuckDB takes the end of such a file for the end of the data. It also ignores the checksum of gzip
+    files, which is compared here. The names are those that DuckDB decompresses.
+
+    Raises:
+        EOFError: The file ends before the end of the compressed data
+        gzip.BadGzipFile: The checksum or the size of the decompressed data is wrong
+        zlib.error: The gzip data is damaged
+    """
+    if filename.endswith(".gz"):
+        buffer = bytearray(_CHECK_BUFFER_SIZE)
+        with gzip.open(filename, "rb") as source:
+            while source.readinto(buffer):
+                pass
+    elif filename.endswith(".zst"):
+        # The sizes in the headers are enough. DuckDB compares the checksums itself.
+        with open(filename, "rb") as raw:
+            frames = ZstdFrameTracker(raw)
+            while frames.read(_CHECK_BUFFER_SIZE):
+                pass
+        if frames.truncated:
+            raise EOFError("Compressed file ended before the end of the last Zstandard frame was reached")
 
 
 class DuckDBEngineIterable(BaseFileIterable):
@@ -59,6 +90,7 @@ class DuckDBEngineIterable(BaseFileIterable):
         self._stream: typing.Any = None
         self._stream_position = 0
         self._stream_end: int | None = None  # Number of rows of the query, once it is known
+        self._source_checked = False  # Compressed files are complete, or on_error tolerates that they are not
 
         # Extract pushdown parameters from options
         self._columns = options.get("columns")
@@ -553,9 +585,38 @@ class DuckDBEngineIterable(BaseFileIterable):
             # DuckDB's read functions handle file paths safely
             # The filename is validated and escaped before use
 
+    def _check_source(self) -> None:
+        """Report a truncated or damaged compressed file, as the internal engine does.
+
+        gzip files are decompressed for this, so it is done once, and only when the result depends on the
+        end of the file: reading the first rows of a large file stays fast.
+        """
+        if self._source_checked or self._file_format == "parquet":
+            return
+        name = self.filename or ""
+        filenames = [name] if os.path.exists(name) else []
+        if not filenames and is_glob_pattern(name) and "://" not in name:
+            pattern = self._escape_filename(name)
+            # The name is an escaped literal.
+            files = self._connection.execute(f"SELECT file FROM glob('{pattern}')").fetchall()  # nosec B608
+            filenames = [row[0] for row in files]
+        for filename in filenames:
+            try:
+                _check_compressed_file(filename)
+            except (EOFError, gzip.BadGzipFile, zlib.error) as e:
+                error = FormatParseError(
+                    format_id=self._file_format,
+                    message=f"The compressed file is truncated or damaged: {e}",
+                    filename=filename,
+                )
+                error.__cause__ = e
+                self._handle_error(error)
+        self._source_checked = True
+
     def totals(self):
         """Returns total number of records"""
         self._ensure_connection()
+        self._check_source()
 
         # If custom query is provided, we need to count from that query
         if self._query:
@@ -681,7 +742,11 @@ class DuckDBEngineIterable(BaseFileIterable):
             query, params = self._build_sql_query(limit=limit, offset=offset)
             result = self._execute(self._connection, query, params)
             # Convert result to list of dicts efficiently
-            return self._result_to_dicts(result)
+            rows = self._result_to_dicts(result)
+            # Any row of a custom query can depend on all the data, for example with ORDER BY.
+            if self._query or len(rows) < limit:
+                self._check_source()
+            return rows
 
         # Each query over a dataset reads the footers of all its files, so one result stays open
         # for sequential reads instead of a query per batch.

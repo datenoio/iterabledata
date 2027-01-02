@@ -203,16 +203,20 @@ def filter_expr(
     """
     # Try DuckDB pushdown for file paths
     if isinstance(iterable, str) and engine == "duckdb":
+        started = False
         try:
             # Convert expression to SQL WHERE clause
             sql_filter = _expr_to_sql(expression)
             with open_iterable(iterable, engine="duckdb", iterableargs={"filter": sql_filter}) as source:
                 for row in source:
+                    started = True
                     yield row
                 return
         except Exception:
+            if started:
+                # Python evaluation would give the same rows again
+                raise
             # Fall back to Python evaluation
-            pass
 
     # Validate the expression once up front so a malformed expression raises
     # rather than silently matching nothing.
@@ -369,15 +373,19 @@ def query_mistql(
 
     # Try DuckDB for file paths
     if isinstance(iterable, str) and engine == "duckdb":
+        started = False
         try:
             # Use DuckDB's query support
             with open_iterable(iterable, engine="duckdb", iterableargs={"query": query}) as source:
                 for row in source:
+                    started = True
                     yield row
                 return
         except Exception:
+            if started:
+                # Python evaluation would give the same rows again
+                raise
             # Fall back to Python evaluation
-            pass
 
     # Python fallback: filter using WHERE expression
     if isinstance(iterable, str):
