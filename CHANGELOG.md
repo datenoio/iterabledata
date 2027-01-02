@@ -18,6 +18,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     values raise `FormatParseError`.
   - Predicates on partition columns skip the files that cannot match.
   - Datasets are local and read-only.
+- **SDMX data files** from statistical offices and central banks, read-only and experimental: `sdmx-ml` (XML
+  of SDMX 2.1, 3.0 and 3.1, needs the `xml` extra) and `sdmx-json` (versions 1.0 and 2.x). Each observation is
+  one flat record with its dimensions, `TIME_PERIOD`, `OBS_VALUE` and the attributes of all levels.
+  - Names `*.sdmx.xml` and `*.sdmx.json` select the formats. An `.xml` file is recognized by its content;
+    for other `.json` files use `format="sdmx-json"`.
+  - Truncated files, error messages of the service and data marked for deletion raise `FormatParseError`.
+    The option `include_action` returns deleted data with the column `ACTION`.
 
 ### Changed
 
@@ -30,6 +37,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `UserWarning`.
 - Opening an existing directory as Parquet with `mode="w"` raises `WriteNotSupportedError` instead of
   `IsADirectoryError`.
+- An `.xml` file with an SDMX data message opens with the SDMX reader if neither `tagname` nor `format` is
+  given. Reading it failed before, but `list_tables()` returned its tags; use `format="xml"` for that.
+  `detect_file_type()` with the content of such a file also returns the SDMX reader.
+- Files named `*.sdmx.json` open with the SDMX reader instead of the JSON reader, and `bulk_convert()`
+  removes `.sdmx.json` and `.sdmx.xml` whole from the output name.
 
 ### Fixed
 

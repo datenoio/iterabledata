@@ -82,6 +82,91 @@ def _detect_otlp_json(text: str) -> tuple[str, float, str] | None:
     return None
 
 
+def _xml_root_tag(text: str) -> str | None:
+    """Return the start tag of the root element, without the closing bracket."""
+    position = 0
+    while True:
+        start = text.find("<", position)
+        if start < 0 or text[position:start].strip("\ufeff \t\r\n"):
+            return None
+        if text.startswith("<?", start):
+            closing = "?>"
+        elif text.startswith("<!--", start):
+            closing = "-->"
+        elif text.startswith("<!", start):
+            closing = ">"
+        else:
+            return text[start + 1 :].split(">", 1)[0]
+        end = text.find(closing, start)
+        if end < 0:
+            return None
+        position = end + len(closing)
+
+
+_SDMX_ML_NAMESPACE = r"[^\"']*sdmx\.org/resources/sdmxml/schemas/"
+
+
+def _detect_sdmx_ml(text: str) -> tuple[str, float, str] | None:
+    """Detect SDMX-ML: the root element is in an SDMX namespace."""
+    root = _xml_root_tag(text)
+    if root is None:
+        return None
+    name = re.match(r"(?:([\w.-]+):)?[\w.-]+", root)
+    if name is None:
+        return None
+    declaration = f"xmlns:{re.escape(name.group(1))}" if name.group(1) else "xmlns"
+    if re.search(rf"\s{declaration}\s*=\s*[\"']{_SDMX_ML_NAMESPACE}", root, re.IGNORECASE):
+        return ("sdmx-ml", 0.95, "heuristic")
+    return None
+
+
+_SDMX_JSON_SCHEMA_RE = re.compile(r'^\{\s*(?:"meta"\s*:\s*\{\s*)?"\$?schema"\s*:\s*"[^"]*sdmx-json-data-schema\.json"')
+# First key of ``data`` in a data message. Structure messages have the same ``meta``.
+_SDMX_JSON_DATA_RE = re.compile(r'\{\s*"(?:dataSets|structures?)"\s*:')
+
+
+def _is_sdmx_json_document(document: object) -> bool:
+    """True for the top-level structure of an SDMX-JSON data message."""
+    if not isinstance(document, dict):
+        return False
+    body = document["data"] if isinstance(document.get("data"), dict) else document
+    return isinstance(body.get("dataSets"), list) and ("structure" in body or "structures" in body)
+
+
+def _detect_sdmx_json(text: str) -> tuple[str, float, str] | None:
+    """Detect SDMX-JSON data messages by their top-level keys; nested lookalikes do not match."""
+    stripped = text.lstrip("\ufeff \t\r\n")
+    if not stripped.startswith("{"):
+        return None
+    if _SDMX_JSON_SCHEMA_RE.match(stripped):
+        return ("sdmx-json", 0.95, "heuristic")
+    try:
+        document = json.loads(stripped)
+    except ValueError:
+        return _detect_truncated_sdmx_json(stripped)
+    return ("sdmx-json", 0.95, "heuristic") if _is_sdmx_json_document(document) else None
+
+
+def _detect_truncated_sdmx_json(text: str) -> tuple[str, float, str] | None:
+    """Match the start of a large message: a header of the service, then the data or its structure."""
+    first = re.match(r'\{\s*"(header|meta)"\s*:\s*', text)
+    if first is None:
+        return None
+    try:
+        header, end = json.JSONDecoder().raw_decode(text, first.end())
+    except ValueError:
+        return None
+    if not isinstance(header, dict) or not {"id", "prepared", "sender"} <= header.keys():
+        return None
+    following = re.compile(r'\s*,\s*"(\w+)"\s*:\s*').match(text, end)
+    if following is None:
+        return None
+    key = following.group(1)
+    if key in ("dataSets", "structure") or (key == "data" and _SDMX_JSON_DATA_RE.match(text, following.end())):
+        return ("sdmx-json", 0.90, "heuristic")
+    return None
+
+
 def _detect_geojsonseq(text: str) -> tuple[str, float, str] | None:
     """Detect GeoJSON Text Sequences: JSON Feature objects, one per line."""
     lines = [line.lstrip("\x1e").strip() for line in text.split("\n")]
@@ -203,6 +288,11 @@ def _detect_text_heuristics(peek: bytes) -> tuple[str, float, str] | None:
         otlp_json = _detect_otlp_json(text)
         if otlp_json is not None:
             return otlp_json
+
+        # SDMX data messages, before the generic formats they are written in.
+        sdmx = _detect_sdmx_ml(text) or _detect_sdmx_json(text)
+        if sdmx is not None:
+            return sdmx
 
         json_result = _detect_json_or_jsonl(text_stripped)
         if json_result is not None:
