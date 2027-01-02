@@ -18,6 +18,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     values raise `FormatParseError`.
   - Predicates on partition columns skip the files that cannot match.
   - Datasets are local and read-only.
+- **SDMX data files** from statistical offices and central banks, read-only and experimental: `sdmx-ml` (XML
+  of SDMX 2.1, 3.0 and 3.1, needs the `xml` extra) and `sdmx-json` (versions 1.0 and 2.x). Each observation is
+  one flat record with its dimensions, `TIME_PERIOD`, `OBS_VALUE` and the attributes of all levels.
+  - Names `*.sdmx.xml` and `*.sdmx.json` select the formats. An `.xml` file is recognized by its content;
+    for other `.json` files use `format="sdmx-json"`.
+  - Truncated files, error messages of the service and data marked for deletion raise `FormatParseError`.
+    The option `include_action` returns deleted data with the column `ACTION`.
 
 ### Changed
 
@@ -30,6 +37,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `UserWarning`.
 - Opening an existing directory as Parquet with `mode="w"` raises `WriteNotSupportedError` instead of
   `IsADirectoryError`.
+- An `.xml` file with an SDMX data message opens with the SDMX reader if neither `tagname` nor `format` is
+  given. Reading it failed before, but `list_tables()` returned its tags; use `format="xml"` for that.
+  `detect_file_type()` with the content of such a file also returns the SDMX reader.
+- Files named `*.sdmx.json` open with the SDMX reader instead of the JSON reader, and `bulk_convert()`
+  removes `.sdmx.json` and `.sdmx.xml` whole from the output name.
 
 ### Fixed
 
@@ -81,12 +93,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Files in Shift_JIS, GBK, GB18030 and Big5: a letter that has the byte of a `]`, followed by `]>`, no longer
     counts as the end of a CDATA section. An `&` after it was read as `&#38;`.
   - Files in UTF-32, ISO-2022 and HZ encodings are read as before.
+- **`prefix_strip=False` keeps the namespace prefixes in XML, ZIP XML and RDF/XML**
+  (`parse_as_triples=False`), as documented. It had no effect.
+  - Elements and attributes at every level have the names that the document has: `dc:title`, `@xml:lang`.
+    The XML writer can write these names. Elements with the same name in two namespaces are no longer
+    joined into a list.
+  - The default, `prefix_strip=True`, gives the same records as before. Code that sets `False` gets other
+    names now.
 - Reading an `.xml` file without `tagname` says that the parameter is required and how to pass it. The
   message was `'XMLIterable' object has no attribute 'tagname'`, and `on_error="skip"` gave no records.
 - `engine="duckdb"` uses an explicit `format`. A Parquet or JSON Lines file without an extension was parsed
   as CSV.
 - `engine="duckdb"` reads the file `part[1].csv` when it exists. It was treated as a pattern, and the rows of
   `part1.csv` were returned without an error.
+- **`ingest.to_db()` reports what it stored when it fails.** With PostgreSQL, MySQL, SQLite, SQL Server and
+  ClickHouse, `rows_processed` and `rows_inserted` were 0 after an error, although the batches before it were
+  in the table. `rows_inserted` is now the number of rows in these batches, and `rows_processed` the number
+  of rows read.
+- MySQL ingestion: an upsert of rows with only key columns leaves existing rows as they are. The statement had
+  an empty `ON DUPLICATE KEY UPDATE` clause.
+- MySQL, SQLite, SQL Server and ClickHouse ingestion closes the connection when it fails.
 - **ZIP XML: files without records no longer end the reading.** When a file in the archive, other than the
   first one, had no element with the name in `tagname`, the records of all files after it were lost without
   an error. Other subclasses of `ZIPSourceWrapper` were affected too.

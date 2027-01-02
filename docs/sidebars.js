@@ -272,6 +272,7 @@ const sidebars = {
             'formats/webdataset',
             'formats/fst',
             'formats/iati',
+            'formats/sdmx',
           ],
         },
         {
