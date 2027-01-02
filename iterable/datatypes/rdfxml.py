@@ -153,6 +153,56 @@ def _in_xml_literal(elem: Any) -> bool:
     return any(_attribute(parent, "parseType", _RDF) == "Literal" for parent in elem.iterancestors())
 
 
+# Attributes that RDF/XML defines. Records read with ``prefix_strip=True`` have them without the prefix,
+# which RDF parsers do not accept for all of them.
+_ATTRIBUTE_NAMES = {
+    **{name: f"rdf:{name}" for name in ("ID", "about", "datatype", "nodeID", "parseType", "resource", "type")},
+    "lang": "xml:lang",
+}
+# Keys of the attributes that name the node of a description.
+_NODE_NAME_KEYS = tuple(f"@{prefix}{name}" for prefix in ("", "rdf:", _RDF) for name in ("about", "nodeID", "ID"))
+
+
+def _name_node(record: Row) -> Row:
+    """Replace ``subject`` in a record without triples with the attribute that names the node.
+
+    ``subject`` stays a property, such as ``dc:subject``, if the record has such an attribute already or
+    if the value is not a single name.
+    """
+    subject = record.get("subject")
+    if isinstance(subject, (dict, list, tuple)) or any(record.get(key) is not None for key in _NODE_NAME_KEYS):
+        return record
+    named = {key: value for key, value in record.items() if key not in ("subject", "subject_type")}
+    if subject is not None:
+        if record.get("subject_type", "uri") == "uri":
+            named["@rdf:about"] = subject
+        else:
+            named["@rdf:nodeID"] = str(subject).removeprefix("_:")
+    return named
+
+
+def _add_content(elem, value):
+    """Add a value to an ElementTree element, following the conventions of ``etree_to_dict()``.
+
+    In a dict, ``@name`` keys are attributes, ``#text`` is the text, and the other keys are child
+    elements, repeated for each item of a list. ``None`` adds nothing.
+    """
+    import xml.etree.ElementTree as ET
+
+    if not isinstance(value, dict):
+        if value is not None:
+            elem.text = str(value)
+        return
+    for key, item in value.items():
+        if key == "#text":
+            _add_content(elem, item)
+        elif not key.startswith("@"):
+            for child_value in item if isinstance(item, (list, tuple)) else [item]:
+                _add_content(ET.SubElement(elem, key), child_value)
+        elif item is not None:
+            elem.set(_ATTRIBUTE_NAMES.get(key[1:], key[1:]), str(item))
+
+
 class RDFXMLIterable(BaseFileIterable):
     """
     RDF/XML format reader/writer.
@@ -298,10 +348,7 @@ class RDFXMLIterable(BaseFileIterable):
         else:
             # Write as regular XML
             desc = ET.Element("rdf:Description")
-            for key, value in record.items():
-                if key not in ["subject", "subject_type", "triples"]:
-                    child = ET.SubElement(desc, key)
-                    child.text = str(value)
+            _add_content(desc, _name_node(record) if self.parse_as_triples else record)
 
         # An XML document has one root, so all records go into one rdf:RDF element.
         if not self._root_open:

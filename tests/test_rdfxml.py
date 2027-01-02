@@ -359,3 +359,110 @@ def test_parse_type_collection(tmp_path):
     )
     assert _subjects(members) == [("uri", "http://x/b"), ("bnode", "_:bnode_1")]
     assert _triples(outer) == [("c", "bnode", "_:bnode_2")]
+
+
+STRUCTURE = (
+    '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="http://a/"'
+    ' xmlns:dc="http://dc/"><dc:title xml:lang="en">A &amp; B</dc:title><dc:creator rdf:resource="http://c/"/>'
+    '<dc:subject>x</dc:subject><dc:subject>y</dc:subject><dc:empty/><dc:place dc:k="1"><dc:name>P</dc:name></dc:place>'
+    "</rdf:Description></rdf:RDF>"
+)
+
+
+def write_structure(path, *records):
+    with open_iterable(str(path), mode="w", iterableargs={"parse_as_triples": False}) as dest:
+        dest.write_bulk(list(records))
+    return etree.fromstring(path.read_bytes())
+
+
+@pytest.mark.parametrize("prefix_strip", [True, False])
+def test_structure_mode_writes_what_it_reads(tmp_path, prefix_strip):
+    source, target = tmp_path / "in.rdf", tmp_path / "out.rdf"
+    source.write_text(STRUCTURE, encoding="utf-8")
+    options = {"parse_as_triples": False, "prefix_strip": prefix_strip}
+    with open_iterable(str(source), iterableargs=options) as rows:
+        records = list(rows)
+    assert len(records) == 1
+    # Names with a prefix need its declaration.
+    declarations = {} if prefix_strip else {"@xmlns:dc": "http://dc/"}
+    write_structure(target, *({**record, **declarations} for record in records))
+    with open_iterable(str(target), iterableargs=options) as rows:
+        assert list(rows) == records
+
+
+def test_attributes_of_rdf_get_their_namespace(tmp_path):
+    root = write_structure(
+        tmp_path / "out.rdf", {"@about": "http://a/", "title": {"@lang": "en", "@datatype": "http://t/", "@k": 1}}
+    )
+    rdf = "{http://www.w3.org/1999/02/22-rdf-syntax-ns#}"
+    assert dict(root[0].attrib) == {f"{rdf}about": "http://a/"}
+    assert dict(root[0][0].attrib) == {
+        "{http://www.w3.org/XML/1998/namespace}lang": "en",
+        f"{rdf}datatype": "http://t/",
+        "k": "1",
+    }
+
+
+def test_structure_mode_writes_values(tmp_path):
+    record = {"n": 5, "none": None, "items": [1, None, {"a": "b"}], "{http://dc/}title": "T", "@none": None}
+    description = write_structure(tmp_path / "out.rdf", record)[0]
+    assert dict(description.attrib) == {}
+    assert [(child.tag, child.text, [c.text for c in child]) for child in description] == [
+        ("n", "5", []),
+        ("none", None, []),
+        ("items", "1", []),
+        ("items", None, []),
+        ("items", None, ["b"]),
+        ("{http://dc/}title", "T", []),
+    ]
+
+
+def test_attribute_keys_without_triples_in_the_default_mode(tmp_path):
+    path = tmp_path / "out.rdf"
+    with open_iterable(str(path), mode="w") as dest:
+        dest.write({"@about": "http://a/", "name": "A"})
+    with open_iterable(str(path)) as source:
+        (row,) = source
+    assert row["subject"] == "http://a/"
+    assert [(t["predicate"], t["object"]) for t in row["triples"]] == [("name", "A")]
+
+
+@pytest.mark.parametrize(
+    "record,subject",
+    [
+        ({"subject": "http://example.org/alice"}, ("uri", "http://example.org/alice")),
+        ({"subject": 'a & "b"', "subject_type": "uri"}, ("uri", 'a & "b"')),
+        ({"subject": "http://a/", "@about": None}, ("uri", "http://a/")),
+        ({"subject": 5}, ("uri", "5")),
+        ({"subject": "_:b", "subject_type": "bnode"}, ("bnode", "_:b")),
+        ({"subject": None, "subject_type": "uri"}, ("bnode", "_:bnode_1")),
+    ],
+)
+def test_subject_without_triples_names_the_node(tmp_path, record, subject):
+    _, records = _write_and_read(tmp_path, [{**record, "name": "Alice"}])
+    assert _subjects(records) == [subject]
+    assert _triples(records[0]) == [("name", "literal", "Alice")]
+
+
+@pytest.mark.parametrize(
+    "key,name",
+    [
+        ("@about", ("uri", "n")),
+        ("@rdf:about", ("uri", "n")),
+        ("@{http://www.w3.org/1999/02/22-rdf-syntax-ns#}about", ("uri", "n")),
+        ("@nodeID", ("bnode", "_:n")),
+    ],
+)
+def test_subject_is_a_property_of_a_node_with_a_name(tmp_path, key, name):
+    _, records = _write_and_read(tmp_path, [{key: "n", "subject": "x"}])
+    assert _subjects(records) == [name]
+    assert _triples(records[0]) == [("subject", "literal", "x")]
+
+
+def test_subject_with_several_values_is_a_property(tmp_path):
+    _, records = _write_and_read(tmp_path, [{"subject": ["x", "y"]}, {"subject": {"#text": "z", "@lang": "en"}}])
+    assert [_triples(r) for r in records] == [
+        [("subject", "literal", "x"), ("subject", "literal", "y")],
+        [("subject", "literal", "z")],
+    ]
+    assert records[1]["triples"][0]["object_language"] == "en"
