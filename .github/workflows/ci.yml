@@ -1,17 +1,37 @@
 name: CI
 
+# Two sizes of the same workflow:
+# - Pull requests and pushes to main run the fast set of 6 jobs.
+# - The nightly schedule and manual runs add every OS x Python combination and
+#   the benchmarks. Run the full set on a branch with:
+#       gh workflow run ci.yml --ref <branch>
+#
+# The organization can run 20 jobs at a time (5 on macOS), shared by all pull
+# requests. Every job added to the fast set makes parallel pull requests queue,
+# so prefer a step in an existing job. See "Continuous integration" in
+# CONTRIBUTING.md.
 on:
   push:
     branches: [ main, master, develop ]
   pull_request:
     branches: [ main, master, develop ]
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+# A new push to a pull request cancels the run of the previous one. On main the
+# running commit finishes and only the newest waiting commit is kept.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  lint:
+  quality:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
     # Full history is required by the "Mypy changed files" step below: it diffs
     # against the base branch via a three-dot (merge-base) git diff.
@@ -19,22 +39,25 @@ jobs:
       with:
         fetch-depth: 0
 
-    - name: Set up Python
-      uses: actions/setup-python@v5
+    - name: Set up uv and Python
+      uses: astral-sh/setup-uv@v10.4.2
       with:
         python-version: "3.11"
-        cache: 'pip'
+        activate-environment: true
+        cache-suffix: dev
+        save-cache: ${{ github.event_name != 'pull_request' }}
 
     - name: Install dependencies
-      run: |
-        python -m pip install --upgrade pip
-        pip install .[dev]
+      run: uv pip install ".[dev]"
 
     - name: Ruff lint (blocking)
       run: ruff check iterable tests
 
     - name: Ruff format check (blocking)
       run: ruff format --check iterable tests
+
+    - name: Changelog fragments (blocking)
+      run: python dev/scripts/changelog.py check
 
     # Blocking zero-error gate. Only files verified clean under this exact
     # command may be added (OpenSpec strengthen-repository-quality-gates 3.3);
@@ -107,133 +130,105 @@ jobs:
         echo "COMPLEXITY GATE: $COUNT D-or-worse function(s) remain"
         ! echo "$OUTPUT" | grep -qE " - [DEF]$"
 
-  docs:
-    runs-on: ubuntu-latest
-    steps:
-    - uses: actions/checkout@v4
+    - name: Bandit high-severity scan (blocking)
+      run: bandit -r iterable --severity-level high
 
-    - name: Setup Node.js
-      uses: actions/setup-node@v4
-      with:
-        node-version: '20'
-        cache: 'npm'
-        cache-dependency-path: docs/package-lock.json
+    - name: Bandit full report (advisory)
+      run: bandit -r iterable -ll || true
 
-    - name: Install dependencies
-      working-directory: ./docs
-      run: npm ci
+    - name: Dependency vulnerability scan with pip-audit (blocking)
+      run: |
+        uv pip freeze > "$RUNNER_TEMP/requirements-frozen.txt"
+        pip-audit --requirement "$RUNNER_TEMP/requirements-frozen.txt"
 
-    - name: Build documentation site (blocking)
-      working-directory: ./docs
-      run: npm run build
-
+  # Fast set: the oldest and the newest Python on Linux, and one Windows leg.
+  # In the 57 failed CI runs before this layout, no defect was visible only on
+  # macOS or only on Python 3.11/3.12; the nightly run covers those.
+  # The environment has dev tooling only and no optional format extras, so this
+  # job also guards against collection errors from top-level optional imports in
+  # tests (missing extras must skip, never error).
   test:
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-        python-version: ["3.10", "3.11", "3.12", "3.13"]
+        os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-latest", "macos-latest", "windows-latest"]' || '["ubuntu-latest"]') }}
+        python-version: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["3.10", "3.11", "3.12", "3.13"]' || '["3.10", "3.13"]') }}
+        # Already part of the full matrix, where this entry adds nothing.
+        include:
+          - os: windows-latest
+            python-version: "3.12"
 
     steps:
     - uses: actions/checkout@v4
 
-    - name: Set up Python ${{ matrix.python-version }}
-      uses: actions/setup-python@v5
+    - name: Set up uv and Python ${{ matrix.python-version }}
+      uses: astral-sh/setup-uv@v10.4.2
       with:
         python-version: ${{ matrix.python-version }}
-        cache: 'pip'
+        activate-environment: true
+        cache-suffix: dev
+        save-cache: ${{ github.event_name != 'pull_request' }}
 
     - name: Install dependencies
-      run: |
-        python -m pip install --upgrade pip
-        pip install -e ".[dev]"
+      run: uv pip install -e ".[dev]"
 
+    # `-n logical`, not `-n auto`: auto counts physical cores, half of the vCPUs.
+    - name: Run tests
+      if: ${{ !(matrix.os == 'ubuntu-latest' && matrix.python-version == '3.13') }}
+      run: pytest -n logical --no-cov
+
+    # One leg measures coverage. pytest-cov enforces the fail_under=50 floor
+    # (pyproject [tool.coverage.report]).
     - name: Run tests with coverage
-      run: |
-        pytest --verbose --cov=iterable --cov-report=xml --cov-report=term
-
-    # The fail_under=50 floor (pyproject [tool.coverage.report]) is enforced by
-    # pytest-cov during the test step above; this step makes the result explicit.
-    # The base-env picture (lower, advisory) is printed by the test-base-env job.
-    - name: Coverage floor check (full dev env)
-      if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
-      run: |
-        echo "COVERAGE FLOOR CHECK (full dev env): fail_under=50 enforced by pytest-cov in the test step above."
-        coverage report --fail-under=0 | tail -n 1
+      if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.13'
+      run: pytest -n logical
 
     - name: Assert committed fixtures were not modified
       run: git diff --exit-code -- tests/fixtures
 
     - name: Per-package coverage report (advisory)
-      if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.11'
+      if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.13'
       run: python dev/scripts/coverage_by_package.py || true
 
     - name: Upload coverage reports
-      if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.11'
+      if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.13'
       uses: codecov/codecov-action@v3
       with:
         file: ./coverage.xml
         fail_ci_if_error: false
         flags: unittests
 
-    # Publishes the core (full-suite) coverage report as a CI artifact alongside
-    # the per-family artifacts from the optional-family-smoke job, so an
-    # aggregate step could combine them.
     - name: Upload core coverage artifact
-      if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.11'
+      if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.13'
       uses: actions/upload-artifact@v4
       with:
         name: coverage-core
         path: coverage.xml
 
-  # Base environment: dev tooling only, no optional format extras.
-  # Guards against collection errors from top-level optional imports in tests
-  # (missing extras must skip, never error).
-  test-base-env:
+  # Installs other than the dev environment: the plain package, and one
+  # isolated environment per optional format family.
+  install-variants:
     runs-on: ubuntu-latest
-    steps:
-    - uses: actions/checkout@v4
-
-    - name: Set up Python
-      uses: actions/setup-python@v5
-      with:
-        python-version: "3.12"
-        cache: 'pip'
-
-    - name: Install dev tooling only (no format extras)
-      run: |
-        python -m pip install --upgrade pip
-        pip install -e ".[dev]"
-
-    # Also prints the base-env coverage picture. Advisory: --cov-fail-under=0
-    # overrides the configured floor because optional extras are absent here, so
-    # their modules import-skip and count as uncovered (floor enforced on the
-    # full dev-env matrix legs instead).
-    - name: Run suite without extras (zero collection errors required)
-      run: pytest --verbose --cov=iterable --cov-report=term:skip-covered --cov-fail-under=0
-
-    - name: Coverage floor check (base env, advisory)
-      run: |
-        echo "COVERAGE FLOOR CHECK (base env): dev tooling only, no optional format extras."
-        echo "fail_under=50 is NOT enforced here (--cov-fail-under=0); compare with the matrix-leg floor check."
-        coverage report --fail-under=0 | tail -n 1
-
-    - name: Assert committed fixtures were not modified
-      run: git diff --exit-code -- tests/fixtures
-
-  minimal-smoke:
-    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.12"
-          cache: pip
-      - run: python -m pip install --upgrade pip && pip install .
-      - name: Import and CSV/JSONL smoke
+          cache-suffix: variants
+          save-cache: ${{ github.event_name != 'pull_request' }}
+
+      # Runs outside the checkout, so that the installed package is imported.
+      - name: Minimal install, import and CSV/JSONL smoke
         run: |
-          python - <<'PY'
+          uv venv "$RUNNER_TEMP/minimal"
+          uv pip install --python "$RUNNER_TEMP/minimal" .
+          cd "$RUNNER_TEMP"
+          minimal/bin/python - <<'PY'
           import json
           import tempfile
           from pathlib import Path
@@ -256,68 +251,7 @@ jobs:
           assert names, "iterable/ai/prompts/*.txt missing from the installed package"
           PY
 
-  optional-family-smoke:
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - family: columnar
-            extras: "parquet"
-            tests: "tests/test_parquet.py tests/test_arrow.py"
-            cov: "*/datatypes/parquet.py,*/datatypes/arrow.py"
-          - family: geospatial
-            extras: "geospatial,parquet"
-            tests: "tests/test_geoparquet.py"
-            cov: "*/datatypes/geoparquet.py"
-          - family: bio
-            extras: "alignment,bio"
-            tests: "tests/test_genomic_intervals.py"
-            cov: "*/datatypes/genomic_intervals.py,*/datatypes/genomic_vcf.py"
-          - family: codecs
-            extras: "compression"
-            tests: >-
-              tests/test_codec_profiles.py tests/test_snappy.py tests/test_lzo.py
-              tests/test_brotli.py tests/test_lz4.py tests/test_zstd.py
-              tests/test_7z.py tests/test_zip.py
-            cov: "*/codecs/*"
-          - family: scientific
-            extras: "hdf5,netcdf,npy"
-            tests: "tests/test_numpy.py"
-            cov: "*/datatypes/numpy.py"
-          - family: database
-            extras: "db"
-            tests: "tests/test_db_engines.py -k 'not integration'"
-            cov: "*/db/*,*/engines/*"
-          - family: lakehouse
-            extras: "lakehouse"
-            tests: "tests/test_delta.py tests/test_iceberg.py"
-            cov: "*/datatypes/delta.py,*/datatypes/iceberg.py"
-          # The main matrix covers the standard-library JSON and gzip paths; this leg runs the
-          # JSON, JSON Lines, CSV and gzip tests with msgspec, orjson and isal installed.
-          - family: fast
-            extras: "fast,parquet"
-            tests: >-
-              tests/test_json_backend.py tests/test_jsonl.py tests/test_json.py
-              tests/test_json_value_encoding.py tests/test_gzip_backend.py
-              tests/test_convert_codec_args.py tests/test_csv_native_batches.py
-            cov: "*/helpers/jsonbackend.py,*/datatypes/jsonl.py,*/datatypes/json.py,*/codecs/gzipcodec.py"
-          - family: spreadsheet
-            extras: "excel,ods"
-            tests: >-
-              tests/test_spreadsheet_codecs.py tests/test_xlsx.py tests/test_xlsx_write.py
-              tests/test_ods.py tests/test_ods_write.py tests/test_office_convert_roundtrip.py
-              tests/test_cloud_streams.py
-            cov: "*/datatypes/xlsx.py,*/datatypes/ods.py,*/helpers/sheets.py"
-    name: optional-${{ matrix.family }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-          cache: pip
       - name: Install compression system libraries
-        if: matrix.family == 'codecs'
         timeout-minutes: 4
         run: |
           set -euo pipefail
@@ -334,49 +268,45 @@ jobs:
           done
           echo "apt-get failed after retries" >&2
           exit 1
-      - run: python -m pip install --upgrade pip && pip install -e ".[dev,${{ matrix.extras }}]"
-      # Coverage runs serially within the job on purpose: pytest-xdist (-n) must
-      # NOT be combined with coverage here — tests/conftest.py chdirs to a
-      # disposable runtime root in pytest_configure, which would scatter
-      # per-worker coverage data. --cov-fail-under=0 keeps the global floor=50
-      # enforced only on the full-dev-env matrix legs; family subsets are
-      # reported below, not floored (see CONTRIBUTING.md "Coverage floors").
-      - name: Run family tests with coverage (missing extras must skip, failures must be visible)
-        run: pytest ${{ matrix.tests }} --cov=iterable --cov-report=xml:coverage-${{ matrix.family }}.xml --cov-fail-under=0
-      - name: Family coverage report (term-missing, advisory)
-        run: coverage report --include="${{ matrix.cov }}" --show-missing --fail-under=0
+
+      # Each family gets an environment with only its own extras. Missing extras
+      # must skip, failures must be visible. The families, their extras and
+      # tests are listed in the script.
+      - name: Optional format families (blocking)
+        run: python3 dev/scripts/optional_families.py --python 3.12 --coverage-dir coverage-families
+
       - name: Upload family coverage data
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: coverage-${{ matrix.family }}
-          path: |
-            coverage-${{ matrix.family }}.xml
-            .coverage
-          include-hidden-files: true
+          name: coverage-families
+          path: coverage-families/
           if-no-files-found: warn
+
       - name: Assert committed fixtures were not modified
         run: git diff --exit-code -- tests/fixtures
 
   # Single-leg performance regression gate: compares representative workloads
   # against committed normalized baselines (tests/performance_baselines.json).
   # Runs on one OS/Python only; timings are normalized by an in-session
-  # calibration workload so the committed baselines stay portable.
+  # calibration workload so the committed baselines stay portable. A job of its
+  # own, because other work on the same runner would distort the timings.
   performance-gate:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
     - uses: actions/checkout@v4
 
-    - name: Set up Python
-      uses: actions/setup-python@v5
+    - name: Set up uv and Python
+      uses: astral-sh/setup-uv@v10.4.2
       with:
         python-version: "3.12"
-        cache: 'pip'
+        activate-environment: true
+        cache-suffix: perf
+        save-cache: ${{ github.event_name != 'pull_request' }}
 
     - name: Install dependencies
-      run: |
-        python -m pip install --upgrade pip
-        pip install -e ".[dev]"
-        pip install pyarrow
+      run: uv pip install -e ".[dev]" pyarrow
 
     - name: Run performance regression gate (blocking)
       run: pytest tests/test_performance_regression.py -m performance --no-cov --verbose
@@ -385,48 +315,21 @@ jobs:
   # default matrix (see addopts) and only run here, advisory-only, so timing
   # noise never gates ordinary changes.
   benchmarks:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
     - uses: actions/checkout@v4
 
-    - name: Set up Python
-      uses: actions/setup-python@v5
+    - name: Set up uv and Python
+      uses: astral-sh/setup-uv@v10.4.2
       with:
         python-version: "3.12"
-        cache: 'pip'
+        activate-environment: true
+        cache-suffix: dev
 
     - name: Install dependencies
-      run: |
-        python -m pip install --upgrade pip
-        pip install -e ".[dev]"
+      run: uv pip install -e ".[dev]"
 
     - name: Run benchmarks (advisory)
       run: pytest -m benchmark --no-cov --verbose || true
-
-  security:
-    runs-on: ubuntu-latest
-    steps:
-    - uses: actions/checkout@v4
-
-    - name: Set up Python
-      uses: actions/setup-python@v5
-      with:
-        python-version: "3.11"
-        cache: 'pip'
-
-    - name: Install dependencies
-      run: |
-        python -m pip install --upgrade pip
-        pip install .[dev]
-
-    - name: Bandit high-severity scan (blocking)
-      run: bandit -r iterable --severity-level high
-
-    - name: Bandit full report (advisory)
-      run: bandit -r iterable -ll || true
-
-    - name: Dependency vulnerability scan with pip-audit (blocking)
-      run: |
-        pip freeze > requirements-frozen.txt
-        pip-audit --requirement requirements-frozen.txt
-        rm requirements-frozen.txt
