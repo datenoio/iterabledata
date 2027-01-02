@@ -47,6 +47,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **DuckDB ingestion stores a batch completely or not at all.** When a row was rejected, the rows before it in
   the same batch stayed in the table, but `rows_inserted` did not count them.
 - DuckDB ingestion with `batch=1` inserts one row at a time. The first batch had two rows.
+- MongoDB ingestion: when a document is rejected, `rows_inserted` also counts the documents before it in the same
+  batch, which stay in the collection.
 - DuckDB and MongoDB ingestion closes the connection when it fails. DuckDB also left it open when the source
   had no rows.
 - **ZIP XML: files without records no longer end the reading.** When a file in the archive, other than the

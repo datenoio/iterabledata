@@ -367,3 +367,40 @@ class TestMongoDBClientIsClosed:
         monkeypatch.setattr(importlib.import_module("iterable.ingest.mongodb"), "MongoClient", connect)
 
         assert self.to_db(ids(1)).errors == ["bad URL"]
+
+
+class TestMongoDBCounts:
+    """MongoDB stores the documents before the rejected one, and the error says how many they are."""
+
+    @pytest.fixture
+    def stored(self, mongo_client):
+        errors = pytest.importorskip("pymongo.errors")
+        stored = []
+
+        def insert_many(documents):
+            for index, document in enumerate(documents):
+                if document["id"] in stored:
+                    raise errors.BulkWriteError({"writeErrors": [{"index": index, "code": 11000}], "nInserted": index})
+                stored.append(document["id"])
+
+        mongo_client["db"]["users"].insert_many.side_effect = insert_many
+        return stored
+
+    @pytest.mark.parametrize(
+        ("values", "batch", "processed", "expected"),
+        [
+            ((1, 2, 3, 1, 5), 2, 4, [1, 2, 3]),
+            ((1, 2, 3, 1, 5), 10, 5, [1, 2, 3]),
+            ((1, 2, 3, 4, 1), 3, 5, [1, 2, 3, 4]),
+            ((1, 2, 1, 4), 2, 4, [1, 2]),
+        ],
+        ids=["full batch", "only batch", "last partial batch", "first row of a batch"],
+    )
+    def test_failed_batch(self, stored, values, batch, processed, expected):
+        result = ingest.to_db(
+            ids(*values), db_url="mongodb://localhost/db", table="users", dbtype="mongodb", batch=batch
+        )
+
+        assert len(result.errors) == 1
+        assert stored == expected
+        assert (result.rows_processed, result.rows_inserted) == (processed, len(expected))
