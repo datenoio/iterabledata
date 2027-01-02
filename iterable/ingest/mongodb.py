@@ -11,8 +11,10 @@ from typing import Any
 
 try:
     from pymongo import MongoClient
+    from pymongo.errors import BulkWriteError
 except ImportError:
     MongoClient = None
+    BulkWriteError = ()  # catches nothing
 
 from ..types import Row
 from .core import IngestionResult
@@ -52,6 +54,7 @@ def ingest(
     rows_inserted = 0
     rows_updated = 0
     errors: list[str] = []
+    client: Any = None
 
     try:
         client = MongoClient(db_url)
@@ -90,10 +93,15 @@ def ingest(
                 collection.insert_many(batch_rows)
                 rows_inserted += len(batch_rows)
 
-        client.close()
-
+    except BulkWriteError as e:
+        # insert_many() stops at the document that is rejected, and those before it in the batch stay stored
+        rows_inserted += e.details.get("nInserted", 0)
+        errors.append(str(e))
     except Exception as e:
         errors.append(str(e))
+    finally:
+        if client is not None:
+            client.close()
 
     return IngestionResult(
         rows_processed=rows_processed,
