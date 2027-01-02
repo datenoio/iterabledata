@@ -166,7 +166,7 @@ Iterable Data supports a wide variety of data formats, from common formats like 
 | [WebDataset](/formats/webdataset) | `.tar` / `.wds` (`format=webdataset`) | Binary | No | ✅ | ❌ | - | [Details](/formats/webdataset) |
 | [XLSB](/formats/xlsb) | `.xlsb` | Binary | Yes | ✅ | ❌ | `xlsb` | [Details](/formats/xlsb) |
 | [XYZ](/formats/xyz) | `.xyz` | Text | Yes | ✅ | ✅ | - | [Details](/formats/xyz) |
-| [Zipxml](/formats/zipxml) | `.zipxml` | Binary | No | ✅ | ❌ | - | [Details](/formats/zipxml) |
+| [Zipxml](/formats/zipxml) | `.zipxml` / `.zip` (`format=zipxml`) | Binary | No | ✅ | ❌ | - | [Details](/formats/zipxml) |
 | [Zarr](/formats/zarr) | directory store | Binary | Yes | ✅ | ✅ | `zarr` | [Details](/formats/zarr) |
 | [GeoParquet](/formats/geoparquet) | `.parquet` | Binary | Yes | ✅ | ✅ | `pyarrow` | [Details](/formats/geoparquet) |
 | [GeoJSONSeq](/formats/geojsonseq) | `.geojsonl`, `.geojsons` | Text | No | ✅ | ✅ | - | [Details](/formats/geojsonseq) |

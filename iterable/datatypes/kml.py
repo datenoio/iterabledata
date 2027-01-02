@@ -1,48 +1,23 @@
 from __future__ import annotations
 
 import typing
-from collections import defaultdict
 from typing import Any
 
 import lxml.etree as etree
 
 from ..base import BaseCodec, BaseFileIterable
 from ..helpers.geo import feature_parts
-from ..helpers.xmlsec import safe_parse
+from ..helpers.xmlsec import parse_for_reader
+from ..helpers.xmltext import element_text
 from ..types import Row
-
-
-def etree_to_dict(t, prefix_strip=True):
-    """Converts tree of XML elements from lxml to python dictionary"""
-    tag = t.tag if not prefix_strip else t.tag.rsplit("}", 1)[-1]
-    d = {tag: {} if t.attrib else None}
-    children = list(t)
-    if children:
-        dd = defaultdict(list)
-        for dc in map(etree_to_dict, children):
-            for k, v in dc.items():
-                if prefix_strip:
-                    k = k.rsplit("}", 1)[-1]
-                dd[k].append(v)
-        d = {tag: {k: v[0] if len(v) == 1 else v for k, v in dd.items()}}
-    if t.attrib:
-        d[tag].update(("@" + k.rsplit("}", 1)[-1], v) for k, v in t.attrib.items())
-    if t.text:
-        text = t.text.strip()
-        if children or t.attrib:
-            tag = tag.rsplit("}", 1)[-1]
-            if text:
-                d[tag]["#text"] = text
-        else:
-            d[tag] = text
-    return d
+from .xml import etree_to_dict  # noqa: F401 - can be imported from here
 
 
 def extract_coordinates(elem):
     """Extract coordinates from KML geometry elements"""
     coords_elem = elem.find(".//{http://www.opengis.net/kml/2.2}coordinates")
-    if coords_elem is not None and coords_elem.text:
-        coords_str = coords_elem.text.strip()
+    coords_str = element_text(coords_elem, html_entities=True) if coords_elem is not None else None
+    if coords_str:
         # Parse coordinates: "lon,lat,alt lon,lat,alt ..."
         coords = []
         for coord_str in coords_str.split():
@@ -73,16 +48,16 @@ def kml_to_geojson(elem):
             name = data.get("name")
             value_elem = data.find("{http://www.opengis.net/kml/2.2}value")
             if name and value_elem is not None:
-                feature["properties"][name] = value_elem.text or ""
+                feature["properties"][name] = element_text(value_elem) or ""
 
     # Extract name and description
     name_elem = elem.find(".//{http://www.opengis.net/kml/2.2}name")
-    if name_elem is not None and name_elem.text:
-        feature["properties"]["name"] = name_elem.text
+    if name_elem is not None and (name := element_text(name_elem)):
+        feature["properties"]["name"] = name
 
     desc_elem = elem.find(".//{http://www.opengis.net/kml/2.2}description")
-    if desc_elem is not None and desc_elem.text:
-        feature["properties"]["description"] = desc_elem.text
+    if desc_elem is not None and (description := element_text(desc_elem)):
+        feature["properties"]["description"] = description
 
     # Extract geometry
     point = elem.find(".//{http://www.opengis.net/kml/2.2}Point")
@@ -105,6 +80,28 @@ def kml_to_geojson(elem):
                 feature["geometry"] = {"type": "Polygon", "coordinates": [coords]}
 
     return feature
+
+
+def read_placemarks(reader, source) -> list[Row]:
+    """Features of all Placemark elements with a geometry in a KML document.
+
+    Args:
+        reader: KML or KMZ iterable, for its error policy
+        source: File-like object with the document; a document without any data has no features
+    """
+    root, incomplete = parse_for_reader(reader, source, empty_ok=True)
+    if root is None:
+        return []
+
+    # Find all Placemark elements (main feature container in KML)
+    ns = {"kml": "http://www.opengis.net/kml/2.2"}
+    placemarks = root.findall(".//kml:Placemark", ns)
+    if not placemarks:
+        # Try without namespace
+        placemarks = root.findall(".//Placemark")
+
+    features = [kml_to_geojson(placemark) for placemark in placemarks if placemark not in incomplete]
+    return [feature for feature in features if feature["geometry"] is not None]
 
 
 def _kml_coord_text(c):
@@ -188,27 +185,8 @@ class KMLIterable(BaseFileIterable):
 
         if self.mode == "r":
             # Parse KML document
-            try:
-                tree = safe_parse(self.fobj)
-                root = tree.getroot()
-
-                # Find all Placemark elements (main feature container in KML)
-                ns = {"kml": "http://www.opengis.net/kml/2.2"}
-                placemarks = root.findall(".//kml:Placemark", ns)
-
-                if not placemarks:
-                    # Try without namespace
-                    placemarks = root.findall(".//Placemark")
-
-                for placemark in placemarks:
-                    feature = kml_to_geojson(placemark)
-                    if feature["geometry"] is not None:
-                        self.features.append(feature)
-
-                self.iterator = iter(self.features)
-            except Exception:
-                self.features = []
-                self.iterator = iter(self.features)
+            self.features = read_placemarks(self, self.fobj)
+            self.iterator = iter(self.features)
 
     @staticmethod
     def id() -> str:
