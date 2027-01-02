@@ -323,6 +323,7 @@ def test_parse_type_resource_is_a_record(tmp_path, space):
         ("\n  <b>a</b>\n  <i>b</i>\n  ", "<b>a</b>\n  <i>b</i>"),
         ("a &amp; b &lt; c<br/>&nbsp;", "a &amp; b &lt; c<br/>&nbsp;"),
         ("a<!-- c --><?pi d?>b", "a<!-- c --><?pi d?>b"),
+        ("AT & T <b>x & y</b>", "AT &amp; T <b>x &amp; y</b>"),
         # Only the namespaces that the content uses.
         ('<d:b d:k="1">x</d:b>', '<d:b xmlns:d="http://example.org/" d:k="1">x</d:b>'),
         (" ", ""),

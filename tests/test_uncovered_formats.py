@@ -157,3 +157,27 @@ class TestZippedWrapper:
 
         with Lines(str(archive)) as source:
             assert [row["line"] for row in source] == ["a", "b", "c"]
+            assert list(source) == []
+            source.reset()
+            assert source.read() == {"line": "a"}
+            assert [row["line"] for row in source] == ["b", "c"]
+
+    def test_directories_and_empty_archives(self, tmp_path):
+        """A subclass gets files only, and nothing is read from an archive without files."""
+
+        class Names(ZIPSourceWrapper):
+            def read_single(self):
+                return {"name": self.current_file.name, "line": next(self.current_file)}
+
+        archive = tmp_path / "archive.zip"
+        with zipfile.ZipFile(archive, "w") as zf:
+            zf.writestr("data/", "")
+            zf.writestr("data/a.txt", "a\n")
+        with Names(str(archive)) as source:
+            assert source.filenames == ["data/a.txt"]
+            assert list(source) == [{"name": "data/a.txt", "line": b"a\n"}]
+
+        empty = tmp_path / "empty.zip"
+        zipfile.ZipFile(empty, "w").close()
+        with Names(str(empty)) as source:
+            assert list(source) == []

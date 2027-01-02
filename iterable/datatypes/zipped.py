@@ -3,13 +3,25 @@ from __future__ import annotations
 from zipfile import ZipFile
 
 from ..base import BaseFileIterable
+from ..codecs._archive import data_members
 from ..exceptions import FormatNotSupportedError
 
 
+def archive_files(archive: ZipFile) -> list[str]:
+    """Names of the files in an archive, without directories and macOS metadata."""
+    return data_members(info.filename for info in archive.infolist() if not info.is_dir())
+
+
 class ZIPSourceWrapper(BaseFileIterable):
-    """Read-only wrapper that iterates over entries in a ZIP archive."""
+    """Read-only wrapper that iterates over entries in a ZIP archive.
+
+    Subclasses implement ``read_single()``, which reads from ``current_file`` and raises
+    ``StopIteration`` at its end. ``read()`` then goes on with the next file.
+    """
 
     datamode = "binary"
+    # ``open_iterable()`` does not use this codec: the reader opens the archive from its path.
+    archive_codec = "zip"
 
     def __init__(
         self,
@@ -48,14 +60,23 @@ class ZIPSourceWrapper(BaseFileIterable):
         if self.filename is None:
             raise ValueError("ZIPSourceWrapper requires a filename")
         self._archive = ZipFile(self.filename, mode="r")
-        self.filenames = self._archive.namelist()
-        self.filenum = 0
-        self.filepos = 0
-        self.globalpos = 0
-        if self.filenames:
-            self.current_file = self._archive.open(self.filenames[self.filenum], mode=self._entry_mode)
-        else:
+        self.filenames = archive_files(self._archive)
+        self._open_entry(0)
+
+    def _close_entry(self) -> None:
+        if self.current_file is not None:
+            self.current_file.close()
             self.current_file = None
+
+    def _open_entry(self, filenum: int) -> bool:
+        """Open a file by its position in ``filenames``; False if there is none."""
+        self._close_entry()
+        if self._archive is None or filenum >= len(self.filenames):
+            return False
+        self.filenum = filenum
+        self.filepos = 0
+        self.current_file = self._archive.open(self.filenames[filenum], mode=self._entry_mode)
+        return True
 
     @staticmethod
     def id() -> str:
@@ -65,53 +86,35 @@ class ZIPSourceWrapper(BaseFileIterable):
         """Reset to the first file in the archive."""
         if getattr(self, "_closed", False):
             raise ValueError("Cannot reset a closed iterable")
-        if self.current_file:
-            self.current_file.close()
-        self.filenum = 0
-        self.filepos = 0
         self.globalpos = 0
-        if self.filenames and self._archive is not None:
-            self.current_file = self._archive.open(self.filenames[self.filenum], mode=self._entry_mode)
-        else:
-            self.current_file = None
+        self._open_entry(0)
+        if self._read_ahead_buffer is not None:
+            self._read_ahead_buffer.clear()
+            self._read_ahead_buffer = None
 
     def close(self) -> None:
         if getattr(self, "_closed", False):
             return
-        if self.current_file is not None:
-            self.current_file.close()
-            self.current_file = None
+        self._close_entry()
         super().close()
 
     def iterfile(self) -> bool:
-        if self.current_file:
-            self.current_file.close()
-        if self.filenum < len(self.filenames) - 1:
-            self.filenum += 1
-            entry_name = self.filenames[self.filenum]
-            if self._archive is not None:
-                self.current_file = self._archive.open(entry_name, mode=self._entry_mode)
-            self.filepos = 0
-            return True
-        return False
+        """Go to the next file; False if there is none."""
+        return self._open_entry(self.filenum + 1)
 
     def read(self, skip_empty: bool = True) -> dict:
         """Read single record.
 
         At the end of a file the next one is opened. Files without records are passed over.
         """
-        while True:
+        if self._closed:
+            raise ValueError("Cannot read from a closed iterable")
+        while self.current_file is not None or self.iterfile():
             try:
                 return self.read_single()
             except StopIteration:
-                if not self.iterfile():
-                    raise StopIteration from None
-
-    def __iter__(self) -> ZIPSourceWrapper:
-        self.filenum = 0
-        if self.filenames and self._archive is not None:
-            self.current_file = self._archive.open(self.filenames[self.filenum], mode=self._entry_mode)
-        return self
+                self._close_entry()
+        raise StopIteration
 
     def read_single(self):
         """Not implemented single record read."""
