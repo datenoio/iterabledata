@@ -34,7 +34,7 @@ The XML implementation streams one `<tagname>` element per record under a root e
 - **Text content**: Element text is included (key: `#text`)
 - **Iterative parsing**: Processes large files efficiently
 - **Streaming writes**: One element per record, no buffering
-- **Error recovery**: Reads documents with small mistakes, such as an unescaped `&`, without losing text. Truncated documents raise an error
+- **Error recovery**: Reads documents with small mistakes, such as an unescaped `&`, without losing text. Truncated documents and documents in which an end tag is one too many raise an error
 
 ## Usage
 
@@ -187,6 +187,7 @@ except Exception as e:
 
 - **"tagname parameter is required"**: Must provide `tagname` parameter when reading XML files. `list_tables()` gives the names in the file
 - **"the XML document is truncated or damaged"**: The file ends before the end tag of its root element, for example after an interrupted download. An unescaped `<` in a text has the same effect, because the parser ignores everything after it. The reader raises `FormatParseError` after the last complete record; `iterableargs={'on_error': 'skip'}` or `'warn'` gives these records without the exception
+- **"the XML document is damaged"**: An end tag has no start tag, or the start tag has a mistake, as in `<b k=1>x</b>`. The end tag closes the element around it, and the last ones close the root element too early, so the records after it are lost or data is in the wrong element. The reader raises `FormatParseError`, because the parser does not report the loss. `on_error='skip'` or `'warn'` gives the records that could be read; the one with the mistake can be incomplete. An extra end tag after which no data follows has no effect
 - **XML parsing errors**: May indicate malformed XML - check file format
 - **Memory errors**: Very large XML files may require more memory - consider processing in chunks
 - **Missing lxml**: Install `lxml` package: `pip install lxml`

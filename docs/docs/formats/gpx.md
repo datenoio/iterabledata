@@ -66,6 +66,7 @@ Requires `lxml`.
 - **ImportError**: missing `lxml` — install `iterabledata[xml]`
 - **ValueError**: write mode (`mode != "r"`)
 - **FormatParseError**: the file is truncated or is not XML. Use `on_error='skip'` or `'warn'` to get the points before the break
+- **Extra end tag**: an end tag without a start tag, or whose start tag has a mistake (`<b k=1>x</b>`), raises `FormatParseError` if data is lost or in the wrong element because of it. See [XML](xml.md#common-errors).
 - **Comments, unknown entities and unescaped `&`**: comments and processing instructions inside a record have no effect; an unknown entity such as `&nbsp;` and an unescaped `&` stay in the text as they are written. See [XML](xml.md#comments-and-entities).
 - **I/O errors**: unreadable files raise standard I/O exceptions
 

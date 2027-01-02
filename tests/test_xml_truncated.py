@@ -184,6 +184,16 @@ class TestReaders:
         else:
             assert len(fmt.read(path)) == COUNT
 
+    @pytest.mark.parametrize("text", ["a</b>b", "<b k=1>a</b>"])
+    @pytest.mark.parametrize("record", [3, COUNT - 1])
+    def test_end_tag_too_many(self, fmt, tmp_path, text, record):
+        """It closes the root element early. The parser then ignores the rest and does not report that."""
+        path = fmt.write(tmp_path, fmt.document({record: text}))
+        with pytest.raises(FormatParseError, match="the XML document is damaged"):
+            fmt.read(path)
+        rows = fmt.read(path, on_error="skip")
+        assert rows[:record] == fmt.read(fmt.write(tmp_path, fmt.document()))[:record]
+
     def test_text_instead_of_xml_raises(self, fmt, tmp_path):
         with pytest.raises(FormatParseError, match="no XML document element"):
             fmt.read(fmt.write(tmp_path, b"404 page not found"))
@@ -423,6 +433,134 @@ class TestHelpers:
             assert parse(data) == (3, None)
             for size in range(1, len(data)):
                 assert parse(data[:size])[1] is not None, data[:size]
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "<r><i>1</b></i><i>2</i></r>",
+            "<r><i>1</i></b><i>2</i></r>",
+            "<r><i>1</i></r><i>2</i></r>",
+            "<r><x:p/><i>1</i></r><i>2</i></r>",
+            "<r>\n<i>1</b></i>\n<i>2</i>\n</r>",
+            "<r\n  k='v'\n  j='w'><i>1</b></i><i>2</i></r>",
+            "<r>\n<r><i>1</b></i></r><i>2</i></r>",
+            "<r><r/><r><i>1</b></i></r><i>2</i></r>",
+            "<r><r/><r><i>1</i></r></r></r><i>2</i></r>",
+            "<x:r xmlns:x='u'><i>1</b></i><i>2</i></x:r>",
+            "<r><i>é\u65e5\u672c</b></i><i>2</i></r>",
+            "<r>a & b &amp; c<i>1</b></i><i>2</i></r>",
+            "<r><i>1</b x></i><i>2</i></r>",
+            # A start tag with a mistake, which the parser leaves out.
+            "<r><i k=1><n>1</n></i><i>2</i></r>",
+            "<r><i>1</i><i k=1><n>2</n></i></r>",
+            "<r><i k='1'j='2'>1</i></r>",
+            "<r><b k=1/><i>1</i><i>2<b k=1>x</b></i></r>",
+            "<r><r k=1>x</r><i>1</i></r>",
+            "<r><i>1</i><b k=1><b>x</b></b></r>",
+            # Only the last end tag has a wrong name, or a text is left over.
+            "<r><i>1</i><i></i><n>2</n></i></r>",
+            "<r><i><n>a</b>b</n></i></r>",
+            "<r><i><n>a</n>b</n></i></r>",
+        ],
+    )
+    def test_end_tag_too_many(self, text):
+        encodings = ["utf-8", "utf-8-sig", "utf-16"]
+        if "\u65e5" in text:
+            encodings += ["shift_jis", "gb18030"]
+        for encoding in encodings:
+            name = encoding.removesuffix("-sig")
+            data = f'<?xml version="1.0" encoding="{name}"?>{text}'.encode(encoding, "replace")
+            for parse in (stream_count, document_count):
+                assert "damaged: " in str(parse(data)[1]), data
+
+    @pytest.mark.parametrize(
+        ("text", "count"),
+        [
+            # Nothing but end tags follows.
+            ("<r><i>1</i><i>2</i></i></r>", 2),
+            ("<r><i>1</i><i>2</b></i></r>", 2),
+            ("<r><i>1</i><i><n>2</n></n></i></r>", 2),
+            ("<r><i>1</i><i>2</i></r></r>", 2),
+            ("<r><i>1</i><i>2</b><!-- <b> --></i>\n</r>", 2),
+            # As many end tags as start tags.
+            ("<r><i><b>1</c></i><i>2</i></r>", 2),
+            ("<r><i><b><u>1</b></u></i><i>2</i></r>", 2),
+            ("<r>\n<r><i>1</R></i><i>2</i></r>", 2),
+            # Another document.
+            ("<r><i>1</i></r><r><i>2</i></r>", 1),
+            ("<r><x:p/><i>1</i></r><r><i>2</i></r>", 1),
+            ("<r><i>1</i></r><p>error<br></p>", 1),
+            # Mistakes in a start tag that the parser does not leave out.
+            ("<r><i k='1' k='2'>1</i><i>2</i></r>", 2),
+            ("<r><x:i>1</x:i><i>2</i></r>", 1),
+            ("<r><i k>1</i><i>2</i></r>", 2),
+            # A start tag with a mistake that has no end tag.
+            ("<r><b k='1' ]]><i>1</i><i>2</i></r>", 2),
+            ("<r><b k=1>x<i>1</i><i>2</i></r>", 2),
+            ("<r><b k=1><!-- </b> --><i><b>1</b></i><i>2</i></r>", 2),
+        ],
+    )
+    def test_end_tag_that_loses_nothing(self, text, count):
+        for encoding in ("utf-8", "utf-8-sig", "utf-16"):
+            for parse in (stream_count, document_count):
+                assert parse(text.encode(encoding)) == (count, None)
+
+    @pytest.mark.parametrize("encoding", ["utf-8", "windows-1251", "utf-16"])
+    # The bytes of the letter "Р" in UTF-8 contain that of a no-break space.
+    @pytest.mark.parametrize("name", ["Файл", "Расход"])
+    def test_end_tag_too_many_with_names_that_are_not_ascii(self, name, encoding):
+        head = f'<?xml version="1.0" encoding="{encoding}"?><{name}><x:p/>'
+        for text in ("<i>1</b></i><i>2</i>", f"<i>1</i></{name}><i>2</i>", "<i><Р>a</b>b</Р></i>", "<Р я=1>a</Р>"):
+            data = f"{head}{text}</{name}>".encode(encoding)
+            for parse in (stream_count, document_count):
+                assert "damaged: " in str(parse(data)[1]), text
+        for text in ("</i>", f"</{name}>", f"</{name}><b>Warning</b>: x", f"</{name}><{name}><p>1</p></{name}>"):
+            end = "" if "<b>" in text else f"</{name}>"
+            data = f"{head}<Р я='1' я='2'>a</Р><i>1</i>{text}{end}".encode(encoding)
+            for parse in (stream_count, document_count):
+                assert parse(data) == (1, None), text
+
+    def test_root_end_tag_with_a_wrong_name(self):
+        for end in ("</R>", "</R>\n", "</R>junk", "</R><!-- <i/> -->"):
+            assert stream_count(f"<r><i>1</i><i>2</i>{end}".encode()) == (2, None)
+
+    def test_end_tag_too_many_in_a_large_document(self):
+        rest = "<i><n>1</n></i>" * 80000
+        for data in (
+            f"<r><i>1</b></i>{rest}</r>",
+            f"<r>{rest}<i>1</b></i><i>2</i></r>",
+            f"<r>{rest}\n<i>1</b></i>\n<i>2</i></r>",
+            f"<r><i>1</i></r>{rest}</r>",
+            f"<r>{rest}</r><i>1</i></r>",
+        ):
+            # The mistake is far from the start or the end of the document.
+            assert "damaged: an end tag closes <r> too early" in str(stream_count(data.encode())[1])
+            assert "damaged: an end tag closes <r> too early" in str(document_count(data.encode())[1])
+        for parse in (stream_count, document_count):
+            assert "damaged: a start tag" in str(parse(f"<r><b k=1>{rest}</b></r>".encode())[1])
+        for data in (f"<r>{rest}<i>1</i></i></r>", f"<r>{rest}<i>1</i></r><r>{rest}</r>"):
+            assert stream_count(data.encode()) == (80001, None)
+            assert document_count(data.encode()) == (80001, None)
+
+    def test_more_mistakes_than_the_parser_reports(self):
+        data = b"<r>" + b"<i><x:n>1</x:n></i>" * 150 + b"<i>2</i>" * 50
+        for parse in (stream_count, document_count):
+            assert parse(data + b"</r>") == (200, None)
+            assert "truncated" in str(parse(data)[1])
+            assert "damaged: an end tag" in str(parse(data + b"<i>3</b></i><i>4</i></r>")[1])
+
+    def test_damaged_data_after_the_root_element(self):
+        """A whole-document parser does not need it."""
+
+        class Cut(io.BytesIO):
+            def read(self, size=-1):
+                data = super().read(size)
+                if not data:
+                    raise EOFError("Compressed file ended before the end-of-stream marker was reached")
+                return data
+
+        data = b"<r><x:p/><i>1</i></r>junk" + b" " * 100000
+        assert len(safe_parse(Cut(data)).findall("i")) == 1
 
     def test_path(self, tmp_path):
         path = tmp_path / "data.xml"

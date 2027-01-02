@@ -10,7 +10,8 @@ Parsing uses lxml's recovery mode by default, so a document with small mistakes
 mode lxml also accepts a document that breaks off, for example after an interrupted
 download, and closes the open elements itself. The helpers raise
 :class:`XMLBreakError` in that case, because the rest of the records would be lost
-without notice.
+without notice. They also raise it if an end tag that is one too many closes the root
+element early: the parser ignores what follows, and it does not report that.
 
 After the first fatal mistake libxml2 goes on, but leaves out every later ``&amp;``, ``&lt;``
 and so on in a text, in the following records too. It never leaves out a reference to a character
@@ -41,6 +42,25 @@ _TAIL_SIZE = 65536
 _RELEASE = b"<!--;-->"
 # Mistakes after which the incremental parser can take an end tag for that of another element.
 _UNBALANCED = {"ERR_TAG_NAME_MISMATCH", "ERR_GT_REQUIRED"}
+# libxml2 2.11 and later does not report all mistakes after this number.
+_MAX_ERRORS = 100
+# A tag, or a part of the document in which there are no tags. ``rest`` is missing in a tag that is cut.
+_TAG = re.compile(
+    r"<!--.*?(?:-->|\Z)|<!\[CDATA\[.*?(?:\]\]>|\Z)|<\?.*?(?:\?>|\Z)|<!DOCTYPE\s[^\[>]*(?:\[.*?(?:\]\s*>|\Z)|>)"
+    r"|<(?P<end>/?)(?P<name>[^\s<>/!?]+)(?P<rest>(?:[^<>\"']|\"[^\"<]*\"|'[^'<]*')*>)?",
+    # In a text with a character for each byte, a part of a letter can look like a space that is not ASCII.
+    re.DOTALL | re.ASCII,
+)
+# Comments and processing instructions.
+_COMMENT = re.compile(r"<!--.*?(?:-->|\Z)|<\?.*?(?:\?>|\Z)", re.DOTALL)
+# The rest of a start tag without a mistake after which the parser leaves the tag out.
+_ATTRIBUTES = re.compile(
+    r"(?:\s+[^\s=<>\"'/]+\s*=\s*(?:\"[^\"<]*\"|'[^'<]*'))*(?:\s+[^\s=<>\"'/]+)?\s*(?P<empty>/?)>", re.ASCII
+)
+# The rest of a start tag from the position of a mistake on, which can be a "<" in an attribute.
+_TAG_END = re.compile(r"(?:[^<>\"']|\"[^\"<]*\"|'[^'<]*')*>|<?[^<>]*[<>]")
+# The end of the tag of an empty element, also with the mistake in <b/ >.
+_EMPTY_END = re.compile(r"/\s*>\Z")
 
 # External document type for documents without one. ``load_dtd=False`` keeps lxml from loading it.
 _EXTERNAL_ID = ' SYSTEM "_"'
@@ -91,7 +111,7 @@ _NOT_XML = re.compile(r"[^\t\n\r -\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
 
 
 class XMLBreakError(ValueError):
-    """An XML document that breaks off before the end of its root element.
+    """An XML document that breaks off before the end of its root element, or whose root element ends too early.
 
     Attributes:
         root: Root element of the part that was read; None if there is none.
@@ -266,6 +286,21 @@ def _last_error(errors: Any, start: int = 0) -> Any:
     return last
 
 
+class _Mark:
+    """The position of a mistake for the parser, and the text around it."""
+
+    def __init__(self, line: int, column: int, parts: list[Any]):
+        self.position = (line, column)
+        # The parts of the text that were kept then, and the start of the text that was returned later.
+        self.parts = parts
+        self.later = ""
+
+
+def _start(part: Any) -> tuple[int, int]:
+    """Position for the parser of the start of a part that ``_ReferenceReader`` keeps."""
+    return part[0], part[1] + part[2]
+
+
 class _ReferenceReader:
     """File-like source for lxml that changes every reference, "&" and "]]>" that the parser cannot read.
 
@@ -309,6 +344,11 @@ class _ReferenceReader:
         self._errors_seen = 0
         # The last mistake: its line and column for the parser, and its column in the source.
         self._error: tuple[int, int, int] | None = None
+        # Mistakes that can change what belongs to the root element: the first and the last end tag with a
+        # wrong name ("first", "last"), the first start tag that was left out although its end tag follows
+        # ("start"), and the end of the root element if something follows it ("end").
+        self._marks: dict[str, _Mark] = {}
+        self._start_tags_seen = 0
 
     def read(self, size: int = -1) -> Any:
         self._find_error()
@@ -476,6 +516,9 @@ class _ReferenceReader:
 
     def _move(self, source: str, changed: str) -> None:
         """Move the position past a part of the source that was returned as ``changed``."""
+        for mark in self._marks.values():
+            if len(mark.later) < _RECENT_SIZE:
+                mark.later += changed
         self._recent.append((self._line, self._column, self._added, source, changed))
         self._recent_size += len(source)
         while self._recent_size - len(self._recent[0][3]) > _RECENT_SIZE:
@@ -499,6 +542,8 @@ class _ReferenceReader:
         """Remember where the last mistake is in the source while that part of the text is kept."""
         errors = self.error_log()
         error = _last_error(errors, self._errors_seen)
+        for new in errors[self._errors_seen :]:
+            self._mark(new)
         self._errors_seen = len(errors)
         # The same choice as by ``_last_error()`` for the whole log.
         if error is not None and (self._error is None or error.type_name != "ERR_DOCUMENT_END"):
@@ -523,6 +568,98 @@ class _ReferenceReader:
                 predefined = _PREDEFINED_REFERENCE.match(source, start)
                 before += len(match[0]) - (len(predefined[0]) if predefined else 1)
         return column - added - before
+
+    def _mark(self, error: Any) -> None:
+        """Keep the text around a mistake that can change what belongs to the root element."""
+
+        def mark() -> _Mark:
+            return _Mark(error.line, error.column, list(self._recent))
+
+        if error.type_name == "ERR_TAG_NAME_MISMATCH":
+            self._marks.setdefault("first", mark())
+            self._marks["last"] = mark()
+        elif error.type_name == "ERR_DOCUMENT_END":
+            self._marks["end"] = mark()
+        elif error.type_name == "ERR_GT_REQUIRED" and "Start Tag" in error.message and "start" not in self._marks:
+            # As many as newer versions of libxml2 report.
+            self._start_tags_seen += 1
+            if self._start_tags_seen <= _MAX_ERRORS:
+                end = _TAG_END.match(self._text_around(mark())[1])
+                # An empty element, such as <b k=1/>, has no end tag.
+                if end and not _EMPTY_END.search(end[0]):
+                    self._marks["start"] = mark()
+
+    def read_on(self, log: list[Any]) -> Any:
+        """Look at the last mistakes, and read what the parser has left after the root element.
+
+        Returns:
+            The last part of what was left.
+        """
+        self.error_log = lambda: log
+        self._find_error()
+        self.error_log = list
+        rest = _TailReader(self)
+        try:
+            while rest.read(_TAIL_SIZE):
+                pass
+        except Exception:
+            # The parser does not need this part, so it may be damaged.
+            return rest.tail
+        return rest.tail
+
+    def name_as_read(self, elem: Any) -> str:
+        """The name of an element as it is in the text that this class keeps."""
+        name = _qualified_name(elem)
+        return name.encode(self._encoding, "replace").decode("latin-1") if self._encoding else name
+
+    def text_around(self, name: str) -> tuple[str, str, tuple[int, int]] | None:
+        """The text before and after a marked mistake, as the parser got it; None if there is no such mark.
+
+        Returns:
+            The two texts, each shortened to about the size that is kept, and the position of the first one.
+        """
+        mark = self._marks.get(name)
+        return self._text_around(mark) if mark else None
+
+    def recent_text(self) -> tuple[str, str, tuple[int, int]]:
+        """The end of the document, as ``text_around()`` gives it for the start of this text."""
+        parts = list(self._recent)
+        return self._text_around(_Mark(*_start(parts[0]), parts)) if parts else ("", "", (0, 0))
+
+    def _text_around(self, mark: _Mark) -> tuple[str, str, tuple[int, int]]:
+        parts = mark.parts
+        index = next((i for i in range(len(parts) - 1, -1, -1) if _start(parts[i]) <= mark.position), None)
+        if index is None:
+            return "", "", (0, 0)
+        text = parts[index][4]
+        start = self._find_offset(text, *_start(parts[index]), *mark.position)
+        before = "".join([part[4] for part in parts[:index]]) + text[:start]
+        after = text[start:] + "".join([part[4] for part in parts[index + 1 :]]) + mark.later
+        return before, after, _start(parts[0])
+
+    def _find_offset(self, text: str, start_line: int, start_column: int, line: int, column: int) -> int:
+        """Where a position is in a text that starts at another position."""
+        offset = 0
+        for _ in range(line - start_line):
+            offset = text.find("\n", offset) + 1
+            start_column = 1
+        characters = column - start_column
+        if (start_line, start_column) == (1, 1) == (line, 1) and text.startswith(("\ufeff", "\xef\xbb\xbf")):
+            # The parser does not count a byte order mark.
+            characters += 1
+        if self._encoding is None or text.isascii():
+            return offset + characters
+        if self._encoding == "utf-8":
+            # A character is the first byte and those that continue it.
+            for match in re.finditer(r"[^\x80-\xbf][\x80-\xbf]*", text[offset:]):
+                if characters <= 0:
+                    return offset + match.start()
+                characters -= 1
+            return len(text)
+        line_end = text.find("\n", offset)
+        content = text[offset : line_end if line_end >= 0 else len(text)].encode("latin-1")
+        before = content.decode(self._encoding, "replace")[:characters]
+        return offset + len(before.encode(self._encoding, "replace"))
 
     def source_column(self, line: int, column: int) -> int:
         """Column in the source for the position of the last mistake that lxml reports."""
@@ -572,9 +709,10 @@ def _tail_tags(tail: Any, root: Any) -> list[str]:
     if not isinstance(tail, str):
         encoding = root.getroottree().docinfo.encoding or "utf-8"
         if b"\0" in tail:
-            # UTF-16 and UTF-32 (or padding): without the zero bytes, ASCII tag names stay readable.
-            tail = tail.replace(b"\0", b"")
-            encoding = "latin-1"
+            # UTF-16, UTF-32 (without the zero characters that this gives) or padding.
+            wide = [tail.decode(codec, "replace").replace("\0", "") for codec in ("utf-16-le", "utf-16-be")]
+            tail = next((text for text in wide if "<" in text), tail.replace(b"\0", b""))
+    if not isinstance(tail, str):
         try:
             tail = tail.decode(encoding, "replace")
         except LookupError:
@@ -638,18 +776,227 @@ def _open_elements(root: Any, tags: list[str]) -> list[Any]:
     return branch[: max(1, len(branch) - _closed_by_last_tags(tags))]
 
 
+def _read_tags(text: str, left_out: bool = False) -> Iterator[tuple[str, int, int, int]]:
+    """For each tag in a text its name, by how much it changes the depth, and where it starts and ends.
+
+    ``left_out``: whether the parser has left out the start tags with a mistake.
+    """
+    for match in _TAG.finditer(text):
+        name, rest = match["name"], match["rest"] or ""
+        if name is None:
+            continue
+        change = -1
+        if not match["end"]:
+            change = 0 if _EMPTY_END.search(rest) or (left_out and not _ATTRIBUTES.fullmatch(rest)) else 1
+        yield name, change, match.start(), match.end()
+
+
+def _has_content(text: str, name: str) -> bool | None:
+    """Whether an element or a text comes before an end tag with the name, which was not expected there.
+
+    Args:
+        text: What follows a mistake, which can be in the middle of a tag
+        name: Name of the root element
+
+    Returns:
+        None if the text has neither an element nor that end tag.
+    """
+    text = re.sub(r"\A[^<>]*>", "", _COMMENT.sub("", text))
+    found, position = False, 0
+    for tag, change, start, end in _read_tags(text):
+        found = found or bool(text[position:start].strip())
+        if change >= 0:
+            return True
+        if tag == name:
+            return found
+        position = end
+    return None
+
+
+def _has_left_content(text: str) -> bool:
+    """Whether the last tag of a text can be the end tag of an element that was closed before its end.
+
+    An end tag that is one too many can have the right name by chance, as the first one in
+    ``<i></i><n>1</n></i>``. Then only the second one is a mistake for the parser.
+    """
+    tags = list(_read_tags(text))
+    if not tags:
+        return False
+    name, _change, last, _end = tags.pop()
+    # For each open element the names and ends of the elements in it.
+    levels: list[list[tuple[str, int]]] = [[]]
+    for tag, change, _start, end in tags:
+        if change > 0:
+            levels.append([])
+            continue
+        if change < 0:
+            levels.pop()
+            levels = levels or [[]]
+        levels[-1].append((tag, end))
+    for index, (tag, end) in enumerate(reversed(levels[-1])):
+        if tag == name:
+            return index > 0 or bool(text[end:last].strip())
+    return False
+
+
+def _is_followed_by_end_tag(before: str, after: str) -> bool:
+    """Whether a start tag that the parser has left out has an end tag, with content between them.
+
+    Without an end tag, as in ``<r><b ]]><i>1</i></r>``, the parser reads it as an empty element, and every
+    other element is in its place.
+
+    Args:
+        before: The text before the mistake in the start tag
+        after: The text after the mistake
+    """
+    name = before[before.rfind("<") + 1 :]
+    after = re.sub(r"\A[^<>]*>", "", _COMMENT.sub("", after))
+    depth, position, found = 0, 0, False
+    for tag, change, start, end in _read_tags(after):
+        found = found or change >= 0 or bool(after[position:start].strip())
+        position = end
+        if change >= 0:
+            depth += change
+        elif depth:
+            depth -= 1
+        else:
+            return found and re.match(rf"{re.escape(tag)}(?![^\s/>])", name, re.ASCII) is not None
+    # The end tag can come after the part that is kept.
+    return found and len(after) >= _RECENT_SIZE
+
+
+def _has_open_end_tag(text: str, name: str, closes: bool) -> bool:
+    """Whether elements follow in a text before an end tag with the name whose start tag is not there.
+
+    ``closes``: whether the document ends with such an end tag, in case this is not a part of the text.
+    """
+    depth, started = 0, False
+    for tag, change, _start, _end in _read_tags(text):
+        if change >= 0:
+            if not depth and tag == name:
+                # Another document.
+                return False
+            started = True
+            depth += change
+        elif depth:
+            depth -= 1
+        elif tag == name and started:
+            return True
+    return started and closes and len(text) >= _RECENT_SIZE
+
+
+def _wrong_root_end_tag(root: Any, name: str, message: str, before: str, position: tuple[int, int]) -> str:
+    """The name in an end tag with a wrong name if it is certain that it closed the root element, or "".
+
+    Args:
+        root: The root element
+        name: Its name as it is in the text
+        message: What the parser has reported for the end tag
+        before: The text before the end of this tag
+        position: Line and column where this text starts
+    """
+    local = re.escape(root.tag.rsplit("}", 1)[-1])
+    match = re.match(rf"Opening and ending tag mismatch: {local} line ([0-9]+) and (.+)", message)
+    # The line of the start tag. That of the root element ends in ``root.sourceline``.
+    if match is None or int(match[1]) > root.sourceline:
+        return ""
+    if int(match[1]) == root.sourceline:
+        # It can be that of another element with the same name in this line.
+        lines = before.split("\n")[: max(0, root.sourceline - position[0] + 1)]
+        starts = sum(tag == name and change >= 0 for tag, change, _start, _end in _read_tags("\n".join(lines)))
+        if starts > (position == (1, 1)):
+            return ""
+    return f"/{match[2]}"
+
+
+def _find_root_end(root: Any, log: list[Any], references: _ReferenceReader) -> tuple[str, str]:
+    """The name in the end tag that closed the root element for the parser, and the text after this tag.
+
+    The name is empty if it is not known, or if there is no such end tag.
+    """
+    name = references.name_as_read(root)
+    full = len(log) >= _MAX_ERRORS
+    around = references.text_around("end")
+    content = _COMMENT.sub("", around[0]).rstrip() if around else ""
+    if around and re.fullmatch(rf"</{re.escape(name)}\s*>", content[content.rfind("<") :]):
+        # After any other tag the root element can still be open, because libxml2 2.9 also reports this
+        # mistake where a document breaks off.
+        return name, around[1]
+    before, after, position = references.text_around("last") or references.recent_text()
+    wrong_ends = [e for e in log if e.type_name == "ERR_TAG_NAME_MISMATCH"]
+    if wrong_ends:
+        end_tag = _wrong_root_end_tag(root, name, wrong_ends[-1].message, before, position)
+        if end_tag:
+            return end_tag, after
+    if position != (1, 1):
+        return "", ""
+    # Not clear from the mistakes: follow the tags to the one that closed the root element.
+    text = before + after
+    depth = 0
+    for tag, change, _start, end in _read_tags(text, full or any(e.type_name == "ERR_GT_REQUIRED" for e in log)):
+        depth += change
+        if change < 0 and depth <= 0:
+            return tag, text[end:]
+    return "", ""
+
+
+def _find_damage(root: Any, log: list[Any], references: _ReferenceReader, tail: Any) -> str:
+    """Describe how a tag with a mistake has changed which elements belong to the root element.
+
+    An end tag without a start tag closes the element that is open at this point. Each further end tag then
+    closes the element around the one it belongs to, and the last one closes the root element. The parser
+    ignores what follows. It also leaves out a start tag with a mistake, as in ``<b k=1>x</b>``. Then the
+    content is not in this element, and in most versions of libxml2 the end tag is one too many.
+
+    Args:
+        root: The root element
+        log: All mistakes that the parser has reported
+        references: Source of the parser
+        tail: The end of the document as far as the parser has read it
+
+    Returns:
+        The description; empty if nothing is lost and every element is in its place.
+    """
+    if not log:
+        return ""
+    tail = references.read_on(log) or tail
+    name = references.name_as_read(root)
+    end_tag, after = _find_root_end(root, log, references)
+    if end_tag == name:
+        # Elements that only follow the root element, such as an error message in HTML, do not count.
+        early = _has_open_end_tag(after, name, any(_closes(tag, root) for tag in _tail_tags(tail, root)[-1:]))
+    else:
+        early = bool(end_tag) and _has_content(after, name)
+        if early is False and end_tag:
+            # The end tag that is too many is near the end of the document. Only what comes after it
+            # can be in the wrong place.
+            first = references.text_around("first")
+            early = first is not None and (_has_content(first[1], name) or _has_left_content(first[0]))
+    if early:
+        return f"an end tag closes <{_qualified_name(root)}> too early, so that data is lost"
+    start = references.text_around("start")
+    if start is not None and _is_followed_by_end_tag(*start[:2]):
+        return "a start tag cannot be read, so that its content is not in the right place"
+    return ""
+
+
+def _last_error_message(errors: list[Any], source: _ReferenceReader, released: bool = False) -> str:
+    """Describe the last mistake. ``released``: whether the data ended with ``_RELEASE``."""
+    last = _last_error(errors)
+    if last is None:
+        return ""
+    column = last.column
+    if released and last.type_name in {"ERR_TAG_NOT_FINISHED", "ERR_DOCUMENT_END"}:
+        # The parser reports these at the end of the data, which is after the added comment.
+        column -= len(_RELEASE)
+    column = source.source_column(last.line, column)
+    return f" (last error: {last.message}, line {last.line}, column {column})"
+
+
 def _break_message(root: Any, errors: list[Any], source: _ReferenceReader, released: bool = False) -> str:
     """Describe where a document breaks off. ``released``: whether the data ended with ``_RELEASE``."""
     message = f"the XML document is truncated or damaged: <{_qualified_name(root)}> is not closed"
-    last = _last_error(errors)
-    if last is not None:
-        column = last.column
-        if released and last.type_name in {"ERR_TAG_NOT_FINISHED", "ERR_DOCUMENT_END"}:
-            # The parser reports these at the end of the data, which is after the added comment.
-            column -= len(_RELEASE)
-        column = source.source_column(last.line, column)
-        message += f" (last error: {last.message}, line {last.line}, column {column})"
-    return message
+    return message + _last_error_message(errors, source, released)
 
 
 def hardened_xml_parser(recover: bool = True) -> Any:
@@ -706,6 +1053,10 @@ def _parse_stream(etree: Any, source: Any, parser: Any, recover: bool) -> Any:
     errors = fatal or list(parser.error_log)
     if not errors:
         return tree
+    damage = _find_damage(root, list(parser.error_log), references, reader.tail)
+    if damage:
+        message = f"the XML document is damaged: {damage}"
+        raise XMLBreakError(message + _last_error_message(errors, references), root=root)
     tags = _tail_tags(reader.tail, root)
     if not fatal and not tags:
         # A long comment follows the root element.
@@ -766,16 +1117,36 @@ def _check_end(
     root = context.root
     if root is None:
         return [], XMLBreakError("no XML document element")
-    errors = list(context.error_log.filter_from_fatals())
-    closed = not late and last is not None and last[1] is root
-    if not errors or closed:
+    log = list(context.error_log)
+    full = len(log) >= _MAX_ERRORS
+    errors = list(context.error_log.filter_from_fatals()) or (log if full else [])
+    damage = _find_damage(root, log, references, reader.tail)
+    if damage:
+        message = f"the XML document is damaged: {damage}"
+        return late, XMLBreakError(message + _last_error_message(log, references, reader.released), root=root)
+    if not errors or (not late and last is not None and last[1] is root):
         return late, None
+    return _check_open_end(root, errors, full, reader, references, late)
+
+
+def _check_open_end(
+    root: Any,
+    errors: list[Any],
+    full: bool,
+    reader: _TailReader,
+    references: _ReferenceReader,
+    late: list[Any],
+) -> tuple[list[Any], XMLBreakError | None]:
+    """The part of ``_check_end()`` for a root element that the parser itself may have closed.
+
+    ``full``: whether the parser may have left out mistakes in ``errors``.
+    """
     tags = _tail_tags(reader.tail, root)
     # An unescaped "<" stops the incremental parser: it ignores the rest of the document.
     stopped = any(e.type_name == "ERR_NAME_REQUIRED" and e.message.startswith("StartTag") for e in errors)
     # If the data was released, only a wrong end tag or a start tag with a mistake, such as <b k=1/>, can leave
     # the root element of a complete document open.
-    unbalanced = not reader.released or any(e.type_name in _UNBALANCED for e in errors)
+    unbalanced = not reader.released or full or any(e.type_name in _UNBALANCED for e in errors)
     if not stopped and unbalanced and _is_complete(root, errors, tags):
         return late, None
     complete: list[Any] = []
