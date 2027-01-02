@@ -1,6 +1,7 @@
 """Tests for TriG, N3, TriX RDF formats (rdflib)."""
 
 import os
+import re
 import tempfile
 
 import pytest
@@ -89,23 +90,24 @@ class TestTriG:
             ]
 
     def test_trig_blank_node_graph_names(self, tmp_path):
-        """The name of a blank-node graph is the identifier that the same node has as a subject."""
+        """The name of a blank-node graph starts with ``_:`` and is the same as that node has in other terms."""
         path = tmp_path / "blank.trig"
         path.write_text(
             """@prefix ex: <http://example.org/> .
             _:g1 { ex:a ex:p ex:o . } _:g2 { ex:b ex:p ex:o . } [] { ex:c ex:p ex:o . }
-            _:g1 ex:name "first" . _:g2 ex:name "second" .""",
+            _:g1 ex:name "first" . _:g2 ex:name "second" . ex:d ex:source _:g1 .""",
             encoding="utf-8",
         )
         with open_iterable(str(path)) as source:
             rows = list(source)
         names = {row["object"]: row["subject"] for row in rows if row["graph"] is None}
+        objects = {row["subject"]: row["object"] for row in rows if row["graph"] is None}
         graphs = {row["subject"]: row["graph"] for row in rows if row["graph"] is not None}
-        assert graphs["http://example.org/a"] == names["first"]
+        assert graphs["http://example.org/a"] == names["first"] == objects["http://example.org/d"]
         assert graphs["http://example.org/b"] == names["second"]
-        assert len(rows) == 5
+        assert len(rows) == 6
         assert len(set(graphs.values())) == 3
-        assert all(graph.isalnum() for graph in graphs.values())
+        assert all(re.fullmatch(r"_:\w+", graph) for graph in graphs.values())
 
     def test_trig_default_graph_agrees_with_nquads(self, tmp_path):
         statement = "<http://example.org/a> <http://example.org/p> <http://example.org/o>"
@@ -182,6 +184,19 @@ class TestN3:
         ]
         for result in (rows, rows_after_reset):
             assert sorted((row["subject"], row["predicate"], row["object"]) for row in result) == expected
+
+    def test_n3_blank_node_names(self, tmp_path):
+        """Names of blank nodes start with one ``_:``, in a formula and outside it."""
+        path = tmp_path / "blank.n3"
+        path.write_text(
+            """@prefix ex: <http://example.org/> .
+            _:a ex:says { _:b ex:p ex:o } .""",
+            encoding="utf-8",
+        )
+        with open_iterable(str(path)) as source:
+            (row,) = source
+        assert re.fullmatch(r"_:\w+", row["subject"])
+        assert re.fullmatch(r"\{ _:\w+ <http://example.org/p> <http://example.org/o> \}", row["object"])
 
 
 @pytest.mark.skipif(not HAS_RDFLIB, reason="rdflib not installed")

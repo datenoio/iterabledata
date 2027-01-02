@@ -27,7 +27,7 @@ The value of `graph` is the name of the graph:
 | Graph in the file | Value of `graph` |
 |---|---|
 | `<http://example.org/g1> { ... }` or `ex:g1 { ... }` | The full URI: `http://example.org/g1` |
-| `_:g1 { ... }` or `[] { ... }` | The blank-node identifier, such as `n67cc6aa42eff44f79bf855652f401eaeb2` |
+| `_:g1 { ... }` or `[] { ... }` | The name of the blank node, such as `_:n67cc6aa42eff44f79bf855652f401eaeb2` |
 | The default graph: triples outside a graph, or in `{ ... }` without a name | `None` |
 
 [N-Quads](nquads.md) records of the default graph have no `graph` key, so `quad.get("graph")` gives `None` for both formats.
@@ -70,7 +70,7 @@ Requires `rdflib`.
 2. **Memory**: entire graph loaded before iteration
 3. **Requires rdflib**
 4. Terms are stringified; typed literals / language tags are not structured fields
-5. **Blank nodes**: `rdflib` makes the identifiers, so they are not the labels in the file, and they change each time the file is read. In one reading, a blank node has the same identifier as a graph, a subject and an object. There is no `_:` before it, which N-Quads records have
+5. **Blank nodes**: names start with `_:`, as in N-Quads records. `rdflib` makes the names, so they are not the labels in the file, and they change each time the file is read. In one reading, a blank node has the same name as a graph, a subject and an object
 6. **Order**: records do not keep the order of the quads in the file
 7. **Empty graphs** give no records
 
