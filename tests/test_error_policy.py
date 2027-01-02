@@ -7,6 +7,8 @@ formats migrated to the centralized ``_handle_error()`` mechanism (SMILE,
 VCF/vCard, Parquet), plus typed errors at the ``open_iterable()`` boundary.
 """
 
+import csv
+import gzip
 import importlib
 import io
 import json
@@ -177,6 +179,63 @@ class TestOpenIterableTypedErrors:
 
     def test_read_error_is_iterabledataerror(self):
         assert issubclass(ReadError, IterableDataError)
+
+
+class TestCSVDamagedSource:
+    """An error of the source comes again on every read; ``skip`` and ``warn`` must still end."""
+
+    ROWS = [{"id": str(number), "name": f"name {number}"} for number in range(100)]
+    LINES = [f"{row['id']},{row['name']}\n".encode() for row in ROWS]
+    DATA = b"id,name\n" + b"".join(LINES)
+
+    @staticmethod
+    def _zstd(data):
+        return pytest.importorskip("zstandard").ZstdCompressor().compress(data)
+
+    def _damaged_file(self, tmp_path, kind):
+        """A file with an error after the last row."""
+        if kind == "csv":
+            data = self.DATA + b"100,cut \xd0"  # half of a UTF-8 character
+        elif kind == "csv.gz":
+            data = gzip.compress(self.DATA) + gzip.compress(b"")[:10] + b"\xff" * 50
+        else:
+            data = self._zstd(self.DATA) + self._zstd(b"")[:4] + b"\xff" * 50
+        path = tmp_path / f"damaged.{kind}"
+        path.write_bytes(data)
+        return str(path)
+
+    @pytest.mark.parametrize("kind", ["csv", "csv.gz", "csv.zst"])
+    def test_data_ends_at_the_error(self, tmp_path, kind):
+        path = self._damaged_file(tmp_path, kind)
+        with open_iterable(path, iterableargs={"encoding": "utf-8", "on_error": "skip"}) as source:
+            assert list(source) == self.ROWS
+            with pytest.raises(StopIteration):
+                source.read()
+            source.reset()
+            assert source.read_bulk(1000) == self.ROWS
+            assert source.read_bulk(1000) == []
+        with open_iterable(path, iterableargs={"encoding": "utf-8", "on_error": "warn"}) as source:
+            with pytest.warns(UserWarning, match="Parse error") as caught:
+                assert list(source) == self.ROWS
+        assert len(caught) == 1
+
+    @pytest.mark.parametrize("kind", ["csv", "csv.gz", "csv.zst"])
+    @pytest.mark.parametrize("debug", [False, True])
+    def test_raise_reports_the_error_every_time(self, tmp_path, kind, debug):
+        path = self._damaged_file(tmp_path, kind)
+        with open_iterable(path, iterableargs={"encoding": "utf-8"}, debug=debug) as source:
+            for _ in self.ROWS:
+                source.read()
+            for _ in range(3):
+                with pytest.raises(FormatParseError):
+                    source.read()
+
+    def test_bad_rows_with_the_same_error_are_skipped(self, tmp_path):
+        too_long = b'x,"' + b"y" * (csv.field_size_limit() + 1) + b'"\n'
+        path = tmp_path / "long.csv"
+        path.write_bytes(b"id,name\n" + b"".join(self.LINES[:50]) + too_long * 3 + b"".join(self.LINES[50:]))
+        with open_iterable(str(path), iterableargs={"encoding": "utf-8", "on_error": "skip"}) as source:
+            assert list(source) == self.ROWS
 
 
 def test_unrelated_smile_package_is_not_used(monkeypatch):

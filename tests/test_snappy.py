@@ -1,10 +1,14 @@
+import io
+
 import pytest
 from fixdata import FIXTURES
 
-pytest.importorskip("snappy", reason="python-snappy is required for Snappy support")
+snappy = pytest.importorskip("snappy", reason="python-snappy is required for Snappy support")
 
+from iterable import open_iterable  # noqa: E402
 from iterable.codecs import SnappyCodec  # noqa: E402
 from iterable.datatypes import CSVIterable  # noqa: E402
+from iterable.exceptions import FormatParseError  # noqa: E402
 
 
 class TestSnappy:
@@ -148,3 +152,69 @@ class TestSnappyStreaming:
         assert n == self.ROWS
         # Streaming keeps peak allocation far below the uncompressed payload.
         assert peak < uncompressed_size / 4, f"peak {peak} suggests full-buffer decompression"
+
+
+class TestTruncated:
+    """A file that breaks off is an error, as for gzip."""
+
+    LINES = [f'{{"id": "{number}", "name": "name {number}"}}\n'.encode() for number in range(20_000)]
+
+    @staticmethod
+    def _compress(data):
+        """Chunks of 1000 bytes."""
+        compressor = snappy.StreamCompressor()
+        return b"".join(compressor.compress(data[start : start + 1000]) for start in range(0, len(data), 1000))
+
+    def _read(self, data):
+        return SnappyCodec(fileobj=io.BytesIO(data), mode="rb", open_it=True).fileobj()
+
+    @pytest.mark.parametrize("limit", [1, 3, None])
+    def test_every_position(self, limit):
+        """The format has no end marker, so a file that ends after a whole chunk looks complete."""
+
+        class Source(io.BytesIO):
+            """Gives at most ``limit`` bytes at a time after the stream header."""
+
+            def read(self, size=-1):
+                return super().read(size if limit is None or self.tell() < 10 else min(size, limit))
+
+        compressor = snappy.StreamCompressor()
+        chunks = [(compressor.compress(data), data) for data in (b"first", b"text " * 40, bytes(range(90)))]
+        ends = {10: b""}  # the stream header
+        size, text = 0, b""
+        for chunk, data in chunks:
+            size, text = size + len(chunk), text + data
+            ends[size] = text
+        compressed = b"".join(chunk for chunk, _ in chunks)
+        for cut in range(10, len(compressed) + 1):
+            stream = SnappyCodec(fileobj=Source(compressed[:cut]), mode="rb", open_it=True).fileobj()
+            if cut in ends:
+                assert stream.read() == ends[cut]
+            else:
+                for _ in range(2):
+                    with pytest.raises(EOFError):
+                        stream.read()
+
+    def test_empty_file_has_no_data(self):
+        assert self._read(b"").read() == b""
+
+    def test_rows_before_the_break_are_read(self, tmp_path):
+        path = tmp_path / "cut.jsonl.snappy"
+        path.write_bytes(self._compress(b"".join(self.LINES))[:-20])
+        rows = []
+        with open_iterable(str(path)) as source:
+            with pytest.raises(EOFError):
+                for row in source:
+                    rows.append(row)
+        assert 0 < len(rows) < len(self.LINES)
+        assert rows == [{"id": str(number), "name": f"name {number}"} for number in range(len(rows))]
+
+    def test_error_policy(self, tmp_path):
+        path = tmp_path / "cut.csv.snappy"
+        lines = [f"{number},name {number}\n".encode() for number in range(20_000)]
+        path.write_bytes(self._compress(b"id,name\n" + b"".join(lines))[:-20])
+        with open_iterable(str(path), iterableargs={"encoding": "utf-8"}) as source:
+            with pytest.raises(FormatParseError, match="Compressed file ended"):
+                list(source)
+        with open_iterable(str(path), iterableargs={"encoding": "utf-8", "on_error": "skip"}) as source:
+            assert 0 < len(list(source)) < len(lines)

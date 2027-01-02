@@ -535,6 +535,7 @@ class CSVIterable(BaseFileIterable):
         self._current_line = None
         self._current_line_number = 0
         self._current_byte_offset = 0
+        self._last_error: tuple[Any, ...] | None = None
 
     def open(self) -> typing.IO[Any] | None:
         """Open text CSV with newline='' so the csv module does not double-translate CR on Windows."""
@@ -577,6 +578,17 @@ class CSVIterable(BaseFileIterable):
         )
         self._handle_error(error, row_number=row_number, byte_offset=byte_offset, original_line=self._current_line)
 
+    def _is_repeated_error(self, exc: Exception) -> bool:
+        """Whether the last read failed with the same error and no line was read since.
+
+        The source itself is broken then, not one row: a damaged or truncated compressed file, or
+        text that ends inside a character. It gives this error on every read.
+        """
+        error = (self._row_reader().reader.line_num, type(exc), exc.args)
+        repeated = error == self._last_error
+        self._last_error = error
+        return repeated
+
     def read(self, skip_empty: bool = True) -> Row:
         """Read single CSV record"""
         if self._on_error != "raise" or self._debug:
@@ -607,6 +619,8 @@ class CSVIterable(BaseFileIterable):
             except StopIteration:
                 raise
             except Exception as e:
+                if self._on_error != "raise" and self._is_repeated_error(e):
+                    raise StopIteration from e
                 self._report_parse_error(e)
                 # The error was handled (skip/warn); continue with the next record.
                 continue
