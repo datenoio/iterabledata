@@ -52,6 +52,7 @@ def ingest(
     rows_inserted = 0
     rows_updated = 0
     errors: list[str] = []
+    client: Any = None
 
     try:
         client = MongoClient(db_url)
@@ -90,10 +91,11 @@ def ingest(
                 collection.insert_many(batch_rows)
                 rows_inserted += len(batch_rows)
 
-        client.close()
-
     except Exception as e:
         errors.append(str(e))
+    finally:
+        if client is not None:
+            client.close()
 
     return IngestionResult(
         rows_processed=rows_processed,

@@ -309,9 +309,9 @@ else:
     print("Ingestion completed successfully!")
 ```
 
-The ingestion stops at the first error. With PostgreSQL, MySQL, SQLite, SQL Server and ClickHouse, the batches
-before the error stay in the table, and `rows_inserted` is the number of rows in them. `rows_processed` also
-counts the rows that were read but not stored: those in the batch that failed.
+The ingestion stops at the first error. With PostgreSQL, MySQL, SQLite, SQL Server, ClickHouse and DuckDB, the
+batches before the error stay in the table, and `rows_inserted` is the number of rows in them. `rows_processed`
+also counts the rows that were read but not stored: those in the batch that failed.
 
 ## Performance Tips
 
