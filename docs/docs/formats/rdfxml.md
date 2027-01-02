@@ -17,6 +17,9 @@ The RDF/XML implementation:
 - Uses `lxml` library for XML parsing
 - Parses RDF Description elements
 - Extracts RDF triples (subject-predicate-object)
+- Gives a property with a nested description an object of type `bnode`; the nested description is a record of its
+  own. The indentation of the file has no effect. Of a property with both text and nested elements, only the text
+  is read
 - Groups triples by subject
 - Converts RDF data to dictionaries
 
