@@ -19,6 +19,9 @@ from ..exceptions import WriteError
 from ..types import Row
 from ._shared import read_available
 
+# Words of a message that pycapnp reads by default: 64 MiB.
+_DEFAULT_TRAVERSAL_LIMIT = 8 * 1024 * 1024
+
 # Positions of the bytes that a tag byte of the packed encoding announces.
 _TAGGED_BYTES = [[bit for bit in range(8) if tag & (1 << bit)] for tag in range(256)]
 
@@ -183,9 +186,13 @@ class CapnpIterable(BaseFileIterable):
             # the first byte that is not zero.
             if data[1:2] > b"\0":
                 data = _unpack(data)
+            # pycapnp stops in a message after this number of words, so that a small damaged file cannot
+            # expand without end. Reading a valid message takes less than twice its size, because the
+            # pointers between its segments count again.
+            limit = max(_DEFAULT_TRAVERSAL_LIMIT, 2 * len(data) // 8)
             messages: list[Row] = []
             try:
-                for message in self.message_class.read_multiple_bytes(data):
+                for message in self.message_class.read_multiple_bytes(data, traversal_limit_in_words=limit):
                     messages.append(message.to_dict())
             except Exception as e:
                 failure = failure or e

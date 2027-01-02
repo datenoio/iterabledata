@@ -108,7 +108,6 @@ struct Address {
    cannot be written to it, and interface fields cannot be written
 5. **File structure**: Expects sequential Cap'n Proto messages
 6. **One path for each schema**: `pycapnp` aborts the process when it loads the same schema ID from two paths
-7. **Message size**: `pycapnp` does not read messages of more than 64 MiB
 
 ## Compression Support
 

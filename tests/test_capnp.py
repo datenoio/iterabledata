@@ -132,6 +132,36 @@ def test_each_record_is_one_packed_message(tmp_path, schema_file):
     assert path.read_bytes() == b"".join(person.new_message(**row).to_bytes_packed() for row in ROWS)
 
 
+@pytest.mark.skipif(not HAS_CAPNP, reason="Cap'n Proto library not available")
+def test_record_over_the_default_read_limit(tmp_path, schema_file):
+    """pycapnp reads 64 MiB of a message by default."""
+    path = tmp_path / "people.capnp"
+    rows = [{"id": 1, "photo": bytes(65 * 2**20)}, {"id": 2}]
+    _write(path, schema_file, rows)
+    assert _read(path, schema_file) == rows
+
+
+@pytest.mark.skipif(not HAS_CAPNP, reason="Cap'n Proto library not available")
+def test_small_file_that_expands_raises(tmp_path, schema_file):
+    """The pointers of a list can all point to the same data; the read limit ends such a message."""
+    size = 2**20
+    count = 1000
+    words = [
+        # Root struct: no data and two pointers; the second one (photos) is a list of pointers.
+        (0 << 2) | (2 << 48),
+        0,
+        1 | (0 << 2) | (6 << 32) | (count << 35),
+        *[1 | ((count - 1 - i) << 2) | (2 << 32) | (size << 35) for i in range(count)],
+    ]
+    content = b"".join(word.to_bytes(8, "little") for word in words) + bytes(size)
+    header = (0).to_bytes(4, "little") + (len(content) // 8).to_bytes(4, "little")
+    path = tmp_path / "bomb.capnp"
+    path.write_bytes(header + content)
+    with pytest.raises(FormatParseError) as excinfo:
+        _read(path, schema_file, schema_name="Album")
+    assert "traversal limit" in str(excinfo.value.__cause__)
+
+
 ADDRESS = {"city": "Paris", "zip": 75001}
 
 

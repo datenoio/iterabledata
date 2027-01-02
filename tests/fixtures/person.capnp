@@ -8,6 +8,11 @@ struct Person {
   photo @2 :Data;
 }
 
+struct Album {
+  title @0 :Text;
+  photos @1 :List(Data);
+}
+
 enum Color {
   red @0;
   green @1;
