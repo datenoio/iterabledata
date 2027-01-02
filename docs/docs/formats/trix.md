@@ -21,6 +21,7 @@ TriX is an XML serialization for RDF graphs. IterableData parses TriX with `rdfl
 - Reads the triples of all `<graph>` elements: graphs with a `<uri>`, with an `<id>`, and without a name
 - Accepts filename or stream text
 - Materializes all triples as string-valued dicts
+- Names of blank nodes start with `_:`: `<id>x</id>` gives `_:x`
 
 ### Writing
 

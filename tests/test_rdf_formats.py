@@ -158,7 +158,7 @@ class TestTriX:
             ("a", "http://example.org/b"),
             ("c", "text"),
             ("d", "hello"),
-            ("e", "node"),
+            ("e", "_:node"),
             ("f", "5"),
             ("h", "http://example.org/i"),
         ]
@@ -199,6 +199,36 @@ class TestTriX:
         path.write_bytes(gzip.compress(content.encode("utf-8")))
         with open_iterable(str(path)) as source:
             assert sorted(row["object"] for row in source) == ["1", "2"]
+
+
+LINKED_BLANK_NODES = '@prefix ex: <http://example.org/> . ex:a ex:p _:node . _:node ex:p "_" .'
+
+
+@pytest.mark.skipif(not HAS_RDFLIB, reason="rdflib not installed")
+@pytest.mark.parametrize(
+    ("extension", "content"),
+    [
+        ("n3", LINKED_BLANK_NODES),
+        ("trig", LINKED_BLANK_NODES),
+        (
+            "trix",
+            trix(
+                triple("a", "<id>node</id>")
+                + "<triple><id>node</id><uri>http://example.org/p</uri><plainLiteral>_</plainLiteral></triple>"
+            ),
+        ),
+    ],
+    ids=["n3", "trig", "trix"],
+)
+def test_blank_node_names_have_prefix(tmp_path, extension, content):
+    """Blank nodes start with ``_:``, have one name in all records, and differ from URIs and text."""
+    path = tmp_path / f"blank.{extension}"
+    path.write_text(content, encoding="utf-8")
+    with open_iterable(str(path)) as source:
+        rows = {row["subject"]: row["object"] for row in source}
+    blank_node = rows.pop("http://example.org/a")
+    assert blank_node.startswith("_:") and len(blank_node) > 2
+    assert rows == {blank_node: "_"}
 
 
 @pytest.mark.skipif(HAS_RDFLIB, reason="only run when rdflib is not installed")
