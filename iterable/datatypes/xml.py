@@ -8,7 +8,7 @@ from xml.sax.saxutils import escape, quoteattr
 from ..base import BaseCodec, BaseFileIterable
 from ..exceptions import FormatParseError
 from ..helpers.xmlsec import XMLBreakError, safe_iterparse
-from ..helpers.xmltext import child_elements, element_text
+from ..helpers.xmltext import child_elements, element_text, prefixed_attributes, prefixed_name
 
 PREFIX_STRIP = False
 PREFIX = ""
@@ -47,27 +47,28 @@ def _emit_element(tag: str, value: Any, out: list[str]) -> None:
 
 
 def etree_to_dict(t, prefix_strip=True):
-    """Converts tree of XML elements from lxml to python dictionary"""
-    tag = t.tag if not prefix_strip else t.tag.rsplit("}", 1)[-1]
+    """Converts tree of XML elements from lxml to python dictionary
+
+    With ``prefix_strip=False`` the names of elements and attributes keep their namespace prefix,
+    ``prefix:name``, which is the form that :func:`_emit_element` can write.
+    """
+    tag = t.tag.rsplit("}", 1)[-1] if prefix_strip else prefixed_name(t)
     d = {tag: {} if t.attrib else None}
     # Most elements have no child nodes, and then the text is ``t.text``.
     children = child_elements(t) if len(t) else []
     if children:
         dd = defaultdict(list)
-        for dc in map(etree_to_dict, children):
-            #            print(dir(dc))
-            for k, v in dc.items():
-                if prefix_strip:
-                    k = k.rsplit("}", 1)[-1]
+        for child in children:
+            for k, v in etree_to_dict(child, prefix_strip).items():
                 dd[k].append(v)
         d = {tag: {k: v[0] if len(v) == 1 else v for k, v in dd.items()}}
     if t.attrib:
-        d[tag].update(("@" + k.rsplit("}", 1)[-1], v) for k, v in t.attrib.items())
+        attributes = t.attrib.items() if prefix_strip else prefixed_attributes(t)
+        d[tag].update(("@" + k.rsplit("}", 1)[-1], v) for k, v in attributes)
     text = element_text(t) if len(t) else t.text
     if text:
         text = text.strip()
         if children or t.attrib:
-            tag = tag.rsplit("}", 1)[-1]
             if text:
                 d[tag]["#text"] = text
         else:
@@ -109,7 +110,8 @@ class XMLIterable(BaseFileIterable):
         super().__init__(filename, stream, codec=codec, mode=mode, binary=True, encoding="utf8", options=options)
         if tagname is not None:
             self.tagname = tagname
-        self.prefix_strip = prefix_strip
+        # Standard factory path (open_iterable) passes prefix_strip via options
+        self.prefix_strip = options.get("prefix_strip", prefix_strip)
         self.reset()
 
     def reset(self):
@@ -259,10 +261,7 @@ class XMLIterable(BaseFileIterable):
                 shorttag = elem.tag.rsplit("}", 1)[-1]
                 if shorttag == self.tagname:
                     try:
-                        if self.prefix_strip:
-                            row = etree_to_dict(elem, self.prefix_strip)
-                        else:
-                            row = etree_to_dict(elem)
+                        row = etree_to_dict(elem, self.prefix_strip)
                         # Free memory: clear processed element and prune older siblings.
                         elem.clear()
                         parent = elem.getparent()
@@ -310,4 +309,5 @@ class XMLIterable(BaseFileIterable):
                 continue
 
         self.pos += 1
-        return row[self.tagname]
+        # The only key is the name of the record element, with its prefix if prefix_strip is False.
+        return next(iter(row.values()))

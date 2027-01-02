@@ -17,7 +17,7 @@ except ImportError:
 
 from ..db.mssql import _build_connection_string
 from ..types import Row
-from ._sql_base import run_batched_ingest
+from ._sql_base import BatchCounts, run_batched_ingest
 from .core import IngestionResult
 from .identifiers import validate_identifier
 
@@ -80,10 +80,10 @@ def ingest(
         raise ImportError("pyodbc is required for MSSQL ingestion. Install with: pip install pyodbc")
 
     start_time = time.time()
-    rows_processed = 0
-    rows_inserted = 0
+    counts = BatchCounts()
     rows_updated = 0
     errors: list[str] = []
+    conn: Any = None
 
     try:
         conn = pyodbc.connect(_build_connection_string(db_url, {}))
@@ -93,29 +93,31 @@ def ingest(
         first_row = next(iterator, None)
         if first_row is None:
             cursor.close()
-            conn.close()
             return IngestionResult(elapsed_seconds=time.time() - start_time)
 
         if create_table:
             _create_text_table(cursor, conn, table, first_row)
 
-        rows_processed, rows_inserted = run_batched_ingest(
+        run_batched_ingest(
             itertools.chain([first_row], iterator),
             batch=batch,
             progress=progress,
+            counts=counts,
             insert_batch=lambda rows: _insert_batch(cursor, conn, table, rows),
         )
 
         conn.commit()
         cursor.close()
-        conn.close()
 
     except Exception as e:
         errors.append(str(e))
+    finally:
+        if conn is not None:
+            conn.close()
 
     return IngestionResult(
-        rows_processed=rows_processed,
-        rows_inserted=rows_inserted,
+        rows_processed=counts.rows_processed,
+        rows_inserted=counts.rows_inserted,
         rows_updated=rows_updated,
         errors=errors,
         elapsed_seconds=time.time() - start_time,
