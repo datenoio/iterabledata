@@ -2,6 +2,7 @@
 
 import os
 import tempfile
+from xml.etree.ElementTree import ParseError
 
 import pytest
 
@@ -115,3 +116,27 @@ def test_graphml_import_error_without_networkx():
         assert "iterabledata[graph]" in str(exc_info.value) or "networkx" in str(exc_info.value).lower()
     finally:
         os.unlink(path)
+
+
+@pytest.mark.skipif(not HAS_NETWORKX, reason="networkx not installed")
+@pytest.mark.parametrize(
+    ("iterable_class", "writer", "error"),
+    [(GraphMLIterable, "write_graphml", ParseError), (GEXFIterable, "write_gexf", ParseError)],
+)
+def test_truncated_xml_graph_raises_on_open(tmp_path, iterable_class, writer, error):
+    """NetworkX parses the whole file on open, so a parse error cannot end the data early."""
+    path = tmp_path / "graph.xml"
+    getattr(nx, writer)(nx.path_graph(4), path)
+    path.write_bytes(path.read_bytes()[:-20])
+    with pytest.raises(error):
+        iterable_class(str(path))
+
+
+@pytest.mark.skipif(not HAS_NETWORKX, reason="networkx not installed")
+def test_truncated_dot_raises_on_open(tmp_path):
+    """pydot prints the parse error and returns nothing, which NetworkX does not expect."""
+    pytest.importorskip("pydot")
+    path = tmp_path / "graph.dot"
+    path.write_text("graph G {\n  a -- b;\n  b -- c;\n")
+    with pytest.raises(TypeError):
+        DOTIterable(str(path))

@@ -15,6 +15,7 @@ except ImportError:
 from iterable.datatypes.n3 import N3Iterable
 from iterable.datatypes.trig import TriGIterable
 from iterable.datatypes.trix import TriXIterable
+from iterable.datatypes.turtle import TurtleIterable
 from iterable.helpers.detect import open_iterable
 
 
@@ -126,3 +127,25 @@ def test_trig_import_error_without_rdflib():
         assert "iterabledata[rdf]" in str(e) or "rdflib" in str(e).lower()
     finally:
         os.unlink(path)
+
+
+TRIPLES = "@prefix ex: <http://example.org/> .\nex:a ex:p ex:b .\nex:c ex:p ex:d .\n"
+QUADS = "@prefix ex: <http://example.org/> .\nex:g { ex:a ex:p ex:b . ex:c ex:p ex:d . }\n"
+TRIX = (
+    '<TriX xmlns="http://www.w3.org/2004/03/trix/trix-1/"><graph><triple><uri>http://example.org/a</uri>'
+    "<uri>http://example.org/p</uri><uri>http://example.org/b</uri></triple></graph></TriX>"
+)
+
+
+@pytest.mark.skipif(not HAS_RDFLIB, reason="rdflib not installed")
+@pytest.mark.parametrize(
+    ("iterable_class", "content"),
+    [(N3Iterable, TRIPLES), (TurtleIterable, TRIPLES), (TriGIterable, QUADS), (TriXIterable, TRIX)],
+)
+def test_truncated_rdf_raises_on_open(tmp_path, iterable_class, content):
+    """rdflib parses the whole file on open, so a parse error cannot end the data early."""
+    path = tmp_path / "cut.rdf"
+    path.write_text(content[:-8], encoding="utf-8")
+    with pytest.raises(Exception) as excinfo:  # noqa: B017 - rdflib has no common error class
+        iterable_class(str(path))
+    assert not isinstance(excinfo.value, (ImportError, OSError))

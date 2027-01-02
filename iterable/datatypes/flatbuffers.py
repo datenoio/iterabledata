@@ -21,6 +21,7 @@ from typing import Any
 from ..base import BaseCodec, BaseFileIterable
 from ..exceptions import WriteNotSupportedError
 from ..types import Row
+from ._shared import read_available
 
 
 class FlatBuffersIterable(BaseFileIterable):
@@ -57,24 +58,18 @@ class FlatBuffersIterable(BaseFileIterable):
         super().reset()
         self.pos = 0
         if self.mode == "r":
-            try:
-                if hasattr(self.fobj, "seek"):
-                    self.fobj.seek(0)
-                # Read all data
-                data = self.fobj.read()
-                if len(data) == 0:
-                    self.iterator = iter([])
-                else:
-                    # FlatBuffers files can contain multiple messages
-                    # This is a simplified implementation
-                    # In practice, you'd need the generated Python classes from the schema
-                    messages = []
-                    # For now, we'll assume a single message or need schema info
-                    # This would need to be customized based on actual schema
-                    messages.append({"data": "FlatBuffers reading requires schema-specific implementation"})
-                    self.iterator = iter(messages)
-            except Exception:
-                self.iterator = iter([])
+            data, failure = read_available(self.fobj)
+            if failure is not None:
+                self._handle_parse_failure("The file is damaged", cause=failure, row_number=1)
+            messages: list[Row] = []
+            if data and failure is None:
+                # FlatBuffers files can contain multiple messages
+                # This is a simplified implementation
+                # In practice, you'd need the generated Python classes from the schema
+                # For now, we'll assume a single message or need schema info
+                # This would need to be customized based on actual schema
+                messages.append({"data": "FlatBuffers reading requires schema-specific implementation"})
+            self.iterator = iter(messages)
         else:
             # Write mode
             self.builder = flatbuffers.Builder(1024)
@@ -89,12 +84,9 @@ class FlatBuffersIterable(BaseFileIterable):
 
     def read(self, skip_empty: bool = True) -> dict:
         """Read single FlatBuffers record"""
-        try:
-            row = next(self.iterator)
-            self.pos += 1
-            return row
-        except (StopIteration, EOFError, ValueError):
-            raise StopIteration from None
+        row = next(self.iterator)
+        self.pos += 1
+        return row
 
     def write(self, record: Row) -> None:
         """Write single FlatBuffers record"""
