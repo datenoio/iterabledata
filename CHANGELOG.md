@@ -90,10 +90,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - An entity that the document type defines, such as `&co;`, is still left out in a text after such a mistake.
 - Reading an `.xml` file without `tagname` says that the parameter is required and how to pass it. The
   message was `'XMLIterable' object has no attribute 'tagname'`, and `on_error="skip"` gave no records.
-- `engine="duckdb"` uses an explicit `format`. A Parquet or JSON Lines file without an extension was parsed
-  as CSV.
-- `engine="duckdb"` reads the file `part[1].csv` when it exists. It was treated as a pattern, and the rows of
-  `part1.csv` were returned without an error.
 - **PostgreSQL ingestion works with psycopg 3.** `ingest.to_db(dbtype="postgresql")` always failed with
   `psycopg is required for PostgreSQL ingestion`, also with `psycopg[binary]` installed, because of an import
   of `psycopg.pool`, which does not exist. After that, every insert failed on a method that psycopg 3
@@ -101,6 +97,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - An upsert of rows with only key columns leaves existing rows as they are. It was a syntax error.
   - Column and table names can have `%` in them.
   - The connection is closed when the ingestion fails.
+- `engine="duckdb"` uses an explicit `format`. A Parquet or JSON Lines file without an extension was parsed
+  as CSV.
+- `engine="duckdb"` reads the file `part[1].csv` when it exists. It was treated as a pattern, and the rows of
+  `part1.csv` were returned without an error.
 - **ZIP XML: files without records no longer end the reading.** When a file in the archive, other than the
   first one, had no element with the name in `tagname`, the records of all files after it were lost without
   an error. Other subclasses of `ZIPSourceWrapper` were affected too.
