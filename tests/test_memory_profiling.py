@@ -144,38 +144,40 @@ def large_jsonl_file(tmp_path):
 class TestStreamingFormatMemory:
     """Test memory usage of streaming formats"""
 
-    def test_csv_streaming_memory_constant(self, large_csv_file):
+    def test_csv_streaming_memory_constant(self, medium_csv_file, large_csv_file):
         """Test that CSV streaming uses constant memory"""
 
-        def read_streaming():
+        def read_streaming(filepath):
             count = 0
-            with open_iterable(large_csv_file) as source:
+            with open_iterable(filepath) as source:
                 for _ in source:
                     count += 1
             return count
 
-        memory_delta, count = measure_memory_delta(read_streaming)
+        read_streaming(medium_csv_file)  # import the modules before the measurement
+        _, peak, count = measure_python_memory(read_streaming, large_csv_file)
 
         # CSV is a streaming format, so memory usage should be relatively constant
-        # Allow up to 50MB for overhead (buffers, Python objects, etc.)
-        assert memory_delta < 50.0, f"CSV streaming used {memory_delta:.2f}MB, expected < 50MB"
+        # Allow up to 10MB for overhead (buffers, Python objects, etc.). All rows take more than 30MB.
+        assert peak < 10.0, f"CSV streaming used {peak:.2f}MB, expected < 10MB"
         assert count == 100000
 
-    def test_jsonl_streaming_memory_constant(self, large_jsonl_file):
+    def test_jsonl_streaming_memory_constant(self, medium_jsonl_file, large_jsonl_file):
         """Test that JSONL streaming uses constant memory"""
 
-        def read_streaming():
+        def read_streaming(filepath):
             count = 0
-            with open_iterable(large_jsonl_file) as source:
+            with open_iterable(filepath) as source:
                 for _ in source:
                     count += 1
             return count
 
-        memory_delta, count = measure_memory_delta(read_streaming)
+        read_streaming(medium_jsonl_file)  # import the modules before the measurement
+        _, peak, count = measure_python_memory(read_streaming, large_jsonl_file)
 
         # JSONL is a streaming format, so memory usage should be relatively constant
-        # Allow up to 50MB for overhead
-        assert memory_delta < 50.0, f"JSONL streaming used {memory_delta:.2f}MB, expected < 50MB"
+        # Allow up to 10MB for overhead. All rows take more than 30MB.
+        assert peak < 10.0, f"JSONL streaming used {peak:.2f}MB, expected < 10MB"
         assert count == 100000
 
     def test_csv_bulk_read_memory(self, medium_csv_file):
@@ -336,7 +338,6 @@ class TestMemoryLeaks:
         assert retained < 0.1, f"Context manager cleanup issue: {retained:.2f}MB retained"
 
 
-@pytest.mark.skipif(not HAS_MEMORY_PROFILER, reason="memory_profiler not installed")
 class TestMemoryWithCompression:
     """Test memory usage with compressed files"""
 
@@ -347,7 +348,7 @@ class TestMemoryWithCompression:
         # Create gzipped CSV
         gz_file = tmp_path / "test.csv.gz"
         csv_content = "name,age\n"
-        csv_content += "\n".join([f"Person{i},{20 + i}" for i in range(10000)])
+        csv_content += "\n".join([f"Person{i},{20 + i}" for i in range(100000)])
 
         with gzip.open(gz_file, "wt") as f:
             f.write(csv_content)
@@ -359,8 +360,9 @@ class TestMemoryWithCompression:
                     count += 1
             return count
 
-        memory_delta, count = measure_memory_delta(read_gzipped)
+        read_gzipped()  # import the modules before the measurement
+        _, peak, count = measure_python_memory(read_gzipped)
 
-        # Gzipped CSV should still stream efficiently
-        assert memory_delta < 50.0, f"Gzipped CSV used {memory_delta:.2f}MB, expected < 50MB"
-        assert count == 10000
+        # Gzipped CSV should still stream efficiently. All rows take more than 25MB.
+        assert peak < 10.0, f"Gzipped CSV used {peak:.2f}MB, expected < 10MB"
+        assert count == 100000
