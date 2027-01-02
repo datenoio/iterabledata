@@ -17,7 +17,7 @@ from ._shared import rdf_term_to_str
 
 
 class TriXIterable(BaseFileIterable):
-    """TriX RDF format: yields one record per triple (subject, predicate, object)."""
+    """TriX RDF format: yields one record per triple (subject, predicate, object) of each graph."""
 
     datamode = "text"
 
@@ -50,13 +50,16 @@ class TriXIterable(BaseFileIterable):
                 self.graph.parse(data=content, format="trix")
             elif self.filename is not None:
                 self.graph.parse(self.filename, format="trix")
+            # rdflib adds the triples of each <graph> element to a separate graph of the
+            # store, also if it has no name. self.graph itself stays empty.
             triples = [
                 {
                     "subject": rdf_term_to_str(s),
                     "predicate": rdf_term_to_str(p),
                     "object": rdf_term_to_str(o),
                 }
-                for s, p, o in self.graph
+                for graph in self.graph.store.contexts()
+                for s, p, o in graph
             ]
             self.iterator = iter(triples)
         else:

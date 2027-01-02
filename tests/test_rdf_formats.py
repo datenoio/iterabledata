@@ -1,5 +1,6 @@
 """Tests for TriG, N3, TriX RDF formats (rdflib)."""
 
+import gzip
 import os
 import tempfile
 
@@ -17,6 +18,19 @@ from iterable.datatypes.trig import TriGIterable
 from iterable.datatypes.trix import TriXIterable
 from iterable.datatypes.turtle import TurtleIterable
 from iterable.helpers.detect import open_iterable
+
+XSD_INTEGER = "http://www.w3.org/2001/XMLSchema#integer"
+
+
+def triple(subject: str, obj: str) -> str:
+    """Return a TriX triple; ``obj`` is the element of the object."""
+    return f"<triple><uri>http://example.org/{subject}</uri><uri>http://example.org/p</uri>{obj}</triple>"
+
+
+def trix(*graphs: str) -> str:
+    """Return a TriX document with one ``<graph>`` element for each argument."""
+    body = "".join(f"<graph>{graph}</graph>" for graph in graphs)
+    return f'<TriX xmlns="http://www.w3.org/2004/03/trix/trix-1/">{body}</TriX>'
 
 
 @pytest.mark.skipif(not HAS_RDFLIB, reason="rdflib not installed")
@@ -42,6 +56,17 @@ class TestTriG:
             assert "subject" in r and "predicate" in r and "object" in r and "graph" in r
         finally:
             os.unlink(path)
+
+    def test_trig_reads_all_graphs(self, tmp_path):
+        path = tmp_path / "graphs.trig"
+        path.write_text(
+            "@prefix ex: <http://example.org/> . ex:a ex:p ex:o . { ex:b ex:p ex:o . }\n"
+            "ex:g1 { ex:c ex:p ex:o . } GRAPH ex:g2 { ex:c ex:p ex:o . } _:g3 { ex:d ex:p ex:o . }",
+            encoding="utf-8",
+        )
+        with open_iterable(str(path)) as source:
+            rows = list(source)
+        assert sorted(row["subject"] for row in rows) == [f"http://example.org/{s}" for s in "abccd"]
 
     def test_trig_open_iterable_detection(self):
         content = """@prefix ex: <http://example.org/> . { ex:a ex:p ex:b . }"""
@@ -114,6 +139,97 @@ class TestTriX:
         finally:
             if os.path.exists(path):
                 os.unlink(path)
+
+    def test_trix_reads_all_graphs(self, tmp_path):
+        """Triples of named, blank-node and unnamed graphs are all read."""
+        path = tmp_path / "graphs.trix"
+        path.write_text(
+            trix(
+                "<uri>http://example.org/g1</uri>" + triple("a", "<uri>http://example.org/b</uri>"),
+                "<uri>http://example.org/g2</uri>"
+                + triple("c", "<plainLiteral>text</plainLiteral>")
+                + triple("d", '<plainLiteral xml:lang="en">hello</plainLiteral>'),
+                "<id>g3</id>" + triple("e", "<id>node</id>"),
+                triple("f", f'<typedLiteral datatype="{XSD_INTEGER}">5</typedLiteral>'),
+                triple("h", "<uri>http://example.org/i</uri>"),
+            ),
+            encoding="utf-8",
+        )
+        expected = [
+            ("a", "http://example.org/b"),
+            ("c", "text"),
+            ("d", "hello"),
+            ("e", "_:node"),
+            ("f", "5"),
+            ("h", "http://example.org/i"),
+        ]
+        with open_iterable(str(path)) as source:
+            rows = list(source)
+            source.reset()
+            rows_after_reset = list(source)
+        assert sorted(rows, key=lambda row: row["subject"]) == [
+            {"subject": f"http://example.org/{s}", "predicate": "http://example.org/p", "object": o}
+            for s, o in expected
+        ]
+        assert len(rows_after_reset) == len(expected)
+
+    def test_trix_triple_in_two_graphs(self, tmp_path):
+        """A triple is read once for each graph that has it."""
+        same = triple("a", "<uri>http://example.org/b</uri>")
+        path = tmp_path / "same.trix"
+        path.write_text(
+            trix("<uri>http://example.org/g1</uri>" + same + same, "<uri>http://example.org/g2</uri>" + same),
+            encoding="utf-8",
+        )
+        with open_iterable(str(path)) as source:
+            rows = list(source)
+        assert [row["subject"] for row in rows] == ["http://example.org/a"] * 2
+
+    def test_trix_without_triples(self, tmp_path):
+        path = tmp_path / "empty.trix"
+        path.write_text(trix("<uri>http://example.org/g1</uri>"), encoding="utf-8")
+        with open_iterable(str(path)) as source:
+            assert list(source) == []
+
+    def test_trix_reads_all_graphs_from_gzip(self, tmp_path):
+        path = tmp_path / "graphs.trix.gz"
+        content = trix(
+            "<uri>http://example.org/g1</uri>" + triple("a", "<plainLiteral>1</plainLiteral>"),
+            triple("b", "<plainLiteral>2</plainLiteral>"),
+        )
+        path.write_bytes(gzip.compress(content.encode("utf-8")))
+        with open_iterable(str(path)) as source:
+            assert sorted(row["object"] for row in source) == ["1", "2"]
+
+
+LINKED_BLANK_NODES = '@prefix ex: <http://example.org/> . ex:a ex:p _:node . _:node ex:p "_" .'
+
+
+@pytest.mark.skipif(not HAS_RDFLIB, reason="rdflib not installed")
+@pytest.mark.parametrize(
+    ("extension", "content"),
+    [
+        ("n3", LINKED_BLANK_NODES),
+        ("trig", LINKED_BLANK_NODES),
+        (
+            "trix",
+            trix(
+                triple("a", "<id>node</id>")
+                + "<triple><id>node</id><uri>http://example.org/p</uri><plainLiteral>_</plainLiteral></triple>"
+            ),
+        ),
+    ],
+    ids=["n3", "trig", "trix"],
+)
+def test_blank_node_names_have_prefix(tmp_path, extension, content):
+    """Blank nodes start with ``_:``, have one name in all records, and differ from URIs and text."""
+    path = tmp_path / f"blank.{extension}"
+    path.write_text(content, encoding="utf-8")
+    with open_iterable(str(path)) as source:
+        rows = {row["subject"]: row["object"] for row in source}
+    blank_node = rows.pop("http://example.org/a")
+    assert blank_node.startswith("_:") and len(blank_node) > 2
+    assert rows == {blank_node: "_"}
 
 
 @pytest.mark.skipif(HAS_RDFLIB, reason="only run when rdflib is not installed")

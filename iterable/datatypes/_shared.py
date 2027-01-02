@@ -52,5 +52,11 @@ def graph_to_records(graph) -> list[Row]:
 
 
 def rdf_term_to_str(term) -> str:
-    """Convert an rdflib term (URIRef, Literal, BNode) to its string form."""
-    return str(term)
+    """Convert an rdflib term (URIRef, Literal, BNode) to its string form.
+
+    The name of a blank node starts with ``_:``, as in the records of N-Triples and RDF/XML.
+    """
+    # Not at module level: this module must work without rdflib
+    from rdflib import BNode  # type: ignore[import-not-found, unused-ignore]
+
+    return f"_:{term}" if isinstance(term, BNode) else str(term)
