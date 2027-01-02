@@ -84,7 +84,29 @@ _GML_GEOMETRY_TAGS = [
     "MultiPolygon",
 ]
 
+# Elements that are the geometry of a feature and not a property, unless they hold something else.
 _GML_NON_PROPERTY_TAGS = _GML_GEOMETRY_TAGS + ["geometry", "geometryProperty", "boundedBy", "location"]
+
+# What gml:location can have in place of a geometry: the name of a place.
+_GML_PLACE_NAME_TAGS = ("LocationString", "LocationKeyWord")
+
+
+def _holds_only_geometry(elem, name):
+    """Whether an element named as in ``_GML_NON_PROPERTY_TAGS`` has a geometry, or nothing, and no other value.
+
+    Application schemas use the same names for other values, such as ``<app:location>Berlin</app:location>``.
+    """
+    if (element_text(elem) or "").strip():
+        return False
+    if name in _GML_GEOMETRY_TAGS:
+        return True
+    for child in child_elements(elem):
+        namespace, _, child_name = child.tag.rpartition("}")
+        if child_name in _GML_PLACE_NAME_TAGS:
+            return False
+        if child_name not in _GML_GEOMETRY_TAGS and not namespace.startswith("{http://www.opengis.net/gml"):
+            return False
+    return True
 
 
 def _extract_feature_properties(elem, prefix_strip=True):
@@ -98,7 +120,7 @@ def _extract_feature_properties(elem, prefix_strip=True):
     for child in child_elements(elem):
         child_tag = child.tag.rsplit("}", 1)[-1]
         # Skip geometry elements
-        if child_tag in _GML_NON_PROPERTY_TAGS:
+        if child_tag in _GML_NON_PROPERTY_TAGS and _holds_only_geometry(child, child_tag):
             continue
         if not prefix_strip:
             child_tag = prefixed_name(child)

@@ -50,6 +50,20 @@ has these properties:
 - `gml:name` and `app:name` are the same property with the default `prefix_strip=True`. With `False` they are two.
 - Versions up to 1.3.0 kept only the last value, without an error.
 
+#### Geometry elements
+
+`geometry`, `geometryProperty`, `location`, `boundedBy` and the names of geometries, such as `Point`, are not
+properties when they hold only a GML geometry or nothing. With any other content they are:
+
+| Element | Properties |
+| --- | --- |
+| `<app:location><gml:Point>...</gml:Point></app:location>` | none; the point is the `geometry` of the feature |
+| `<app:location>Berlin</app:location>` | `{'location': 'Berlin'}` |
+| `<app:location><app:city>Berlin</app:city></app:location>` | `{'location': {'location': {'city': 'Berlin'}}}` |
+| `<app:geometry>POINT(1 2)</app:geometry>` | `{'geometry': 'POINT(1 2)'}`; the text is not parsed |
+
+Versions up to 1.3.0 left out all of them, without an error.
+
 ### Writing
 
 Writing support:
