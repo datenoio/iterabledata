@@ -11,13 +11,35 @@ from typing import Any
 
 try:
     from pymongo import MongoClient
-    from pymongo.errors import BulkWriteError
+    from pymongo.monitoring import CommandListener
 except ImportError:
     MongoClient = None
-    BulkWriteError = ()  # catches nothing
+    CommandListener = object
 
 from ..types import Row
 from .core import IngestionResult
+
+
+class _StoredCounter(CommandListener):
+    """Counts the documents that the server stores, from its replies to the write commands.
+
+    The driver sends a large batch in several commands, and an upsert in one command per row. When one of them
+    fails, most errors do not say how many documents the commands before it have stored.
+    """
+
+    def __init__(self) -> None:
+        self.stored = 0
+
+    def started(self, event: Any) -> None:
+        pass
+
+    def succeeded(self, event: Any) -> None:
+        # The reply to a command with a rejected document comes here too: its "n" counts only the stored ones
+        if event.command_name in ("insert", "update"):
+            self.stored += event.reply.get("n", 0)
+
+    def failed(self, event: Any) -> None:
+        pass
 
 
 def ingest(
@@ -55,9 +77,10 @@ def ingest(
     rows_updated = 0
     errors: list[str] = []
     client: Any = None
+    batch_counter = _StoredCounter()
 
     try:
-        client = MongoClient(db_url)
+        client = MongoClient(db_url, event_listeners=[batch_counter])
         # Extract database name from URL or use default
         db_name = db_url.split("/")[-1].split("?")[0] if "/" in db_url else "test"
         db = client[db_name]
@@ -80,6 +103,7 @@ def ingest(
                     rows_inserted += len(batch_rows)
 
                 batch_rows = []
+                batch_counter.stored = 0
 
                 if progress:
                     progress({"rows_processed": rows_processed, "rows_inserted": rows_inserted})
@@ -93,11 +117,12 @@ def ingest(
                 collection.insert_many(batch_rows)
                 rows_inserted += len(batch_rows)
 
-    except BulkWriteError as e:
-        # insert_many() stops at the document that is rejected, and those before it in the batch stay stored
-        rows_inserted += e.details.get("nInserted", 0)
-        errors.append(str(e))
     except Exception as e:
+        # The documents of the failed batch that are stored before the error stay in the collection
+        if mode == "upsert" and upsert_key:
+            rows_updated += batch_counter.stored
+        else:
+            rows_inserted += batch_counter.stored
         errors.append(str(e))
     finally:
         if client is not None:

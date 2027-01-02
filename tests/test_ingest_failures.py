@@ -1,7 +1,8 @@
 """Tests for ingests that fail part way, without a live server.
 
 SQLite and DuckDB run for real. The other SQL backends get a stub driver that keeps rows only when they are
-committed, and that rejects a repeated "id" as a primary key does. MongoDB gets a mocked client.
+committed, and that rejects a repeated "id" as a primary key does. MongoDB gets a mocked client;
+its counts are in test_ingest_mongodb.py.
 """
 
 from __future__ import annotations
@@ -193,7 +194,7 @@ def duckdb_backend(monkeypatch, tmp_path):
 @pytest.fixture
 def mongo_client(monkeypatch):
     client = MagicMock()
-    monkeypatch.setattr(importlib.import_module("iterable.ingest.mongodb"), "MongoClient", lambda url: client)
+    monkeypatch.setattr(importlib.import_module("iterable.ingest.mongodb"), "MongoClient", lambda url, **kwargs: client)
     return client
 
 
@@ -361,46 +362,9 @@ class TestMongoDBClientIsClosed:
         mongo_client.close.assert_called_once_with()
 
     def test_failed_client_is_reported(self, monkeypatch):
-        def connect(url):
+        def connect(url, **kwargs):
             raise OSError("bad URL")
 
         monkeypatch.setattr(importlib.import_module("iterable.ingest.mongodb"), "MongoClient", connect)
 
         assert self.to_db(ids(1)).errors == ["bad URL"]
-
-
-class TestMongoDBCounts:
-    """MongoDB stores the documents before the rejected one, and the error says how many they are."""
-
-    @pytest.fixture
-    def stored(self, mongo_client):
-        errors = pytest.importorskip("pymongo.errors")
-        stored = []
-
-        def insert_many(documents):
-            for index, document in enumerate(documents):
-                if document["id"] in stored:
-                    raise errors.BulkWriteError({"writeErrors": [{"index": index, "code": 11000}], "nInserted": index})
-                stored.append(document["id"])
-
-        mongo_client["db"]["users"].insert_many.side_effect = insert_many
-        return stored
-
-    @pytest.mark.parametrize(
-        ("values", "batch", "processed", "expected"),
-        [
-            ((1, 2, 3, 1, 5), 2, 4, [1, 2, 3]),
-            ((1, 2, 3, 1, 5), 10, 5, [1, 2, 3]),
-            ((1, 2, 3, 4, 1), 3, 5, [1, 2, 3, 4]),
-            ((1, 2, 1, 4), 2, 4, [1, 2]),
-        ],
-        ids=["full batch", "only batch", "last partial batch", "first row of a batch"],
-    )
-    def test_failed_batch(self, stored, values, batch, processed, expected):
-        result = ingest.to_db(
-            ids(*values), db_url="mongodb://localhost/db", table="users", dbtype="mongodb", batch=batch
-        )
-
-        assert len(result.errors) == 1
-        assert stored == expected
-        assert (result.rows_processed, result.rows_inserted) == (processed, len(expected))

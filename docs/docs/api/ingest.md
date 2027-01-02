@@ -314,8 +314,9 @@ The ingestion stops at the first error. With PostgreSQL, MySQL, SQLite, SQL Serv
 batches before the error stay in the table, and `rows_inserted` is the number of rows in them. `rows_processed`
 also counts the rows that were read but not stored: those in the batch that failed.
 
-MongoDB has no transaction around a batch: when it rejects a document, the documents before it in the same batch
-stay in the collection, and `rows_inserted` counts them too.
+MongoDB has no transaction around a batch: when a batch fails, the documents stored before the error stay in the
+collection. `rows_inserted` counts them too, or `rows_updated` in upsert mode. If the connection is lost, the server
+may have stored more documents than it reported, and these are not counted.
 
 ## Performance Tips
 
