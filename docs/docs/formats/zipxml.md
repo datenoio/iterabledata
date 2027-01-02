@@ -6,7 +6,9 @@ ZIPXML is a format for reading XML files stored within ZIP archives. This is use
 
 ## File Extensions
 
-- `.zip` - ZIP archives containing XML files (when used with ZIPXML format)
+- `.zip` - ZIP archives containing XML files. Pass `"format": "zipxml"`: without it, `.zip` only names the
+  compression, and `open_iterable()` raises `FormatNotSupportedError`.
+- `.zipxml` - the same archives; the format is detected from the name
 
 ## Implementation Details
 
@@ -40,6 +42,7 @@ from iterable import open_iterable
 # Recommended: Using context manager (automatic cleanup)
 # Basic reading - iterate through all XML files
 with open_iterable('archive.zip', iterableargs={
+    'format': 'zipxml',
     'tagname': 'item'  # Extract all <item> elements from all XML files
 }) as source:
     for row in source:
@@ -54,19 +57,13 @@ iterable = ZIPXMLSource('archive.zip', tagname='item')
 xml_files = iterable.list_tables('archive.zip')
 print(f"Available XML files: {xml_files}")
 
-# After opening - list all XML files (reuses open ZIP)
-source = open_iterable('archive.zip', iterableargs={'tagname': 'item'})
-all_files = source.list_tables()  # Reuses open ZIP handle
+# After opening - list all XML files
+source = open_iterable('archive.zip', iterableargs={'format': 'zipxml', 'tagname': 'item'})
+all_files = source.list_tables()
 print(f"All XML files: {all_files}")
 
-# Process specific XML files
-for xml_file in all_files:
-    # Note: ZIPXML processes files sequentially, not individually
-    # To process specific files, you may need to extract them first
-    print(f"Processing file: {xml_file}")
-
 # Alternative: Manual close (still supported)
-source = open_iterable('archive.zip', iterableargs={'tagname': 'item'})
+source = open_iterable('archive.zip', iterableargs={'format': 'zipxml', 'tagname': 'item'})
 try:
     for row in source:
         print(row)
@@ -87,19 +84,44 @@ xml_files = iterable.list_tables('archive.zip')
 print(f"Available XML files: {xml_files}")
 # Output: ['data1.xml', 'data2.xml', 'records.xml']
 
-# After opening - list all XML files (reuses open ZIP)
-source = open_iterable('archive.zip', iterableargs={'tagname': 'item'})
-all_files = source.list_tables()  # Reuses open ZIP handle
+# After opening - list all XML files
+source = open_iterable('archive.zip', iterableargs={'format': 'zipxml', 'tagname': 'item'})
+all_files = source.list_tables()
 print(f"All XML files: {all_files}")
+```
 
-# Note: ZIPXML processes all XML files sequentially
-# To process specific files, extract them and use XMLIterable directly
+### Reading One File of the Archive
+
+ZIPXML reads all XML files of the archive. To read only one of them, use the [XML](xml.md) format and name the
+file in `codecargs`:
+
+```python
+with open_iterable('archive.zip', codecargs={'member': 'data2.xml'}, iterableargs={
+    'format': 'xml',
+    'tagname': 'item'
+}) as source:
+    for row in source:
+        print(row)
+```
+
+### Reading Again
+
+A loop goes on from the current position, as in the other formats. After a complete loop, a second one gives no
+records. Call `reset()` to start from the first file again:
+
+```python
+with open_iterable('archive.zip', iterableargs={'format': 'zipxml', 'tagname': 'item'}) as source:
+    first = source.read()
+    rest = list(source)   # without the first record
+    source.reset()
+    everything = list(source)
 ```
 
 ## Parameters
 
 | Parameter | Type | Default | Required | Description |
 |-----------|------|---------|----------|-------------|
+| `format` | str | None | For `.zip` | `"zipxml"`. Not needed for files with the extension `.zipxml`. |
 | `tagname` | str | None | **Yes** | XML tag name to extract records from. All elements matching this tag will be converted to records. |
 | `prefix_strip` | bool | `True` | No | Strip XML namespace prefixes from element and attribute names. Set to `False` to preserve namespace prefixes. |
 
@@ -119,11 +141,23 @@ archive.zip
 
 The ZIPXML implementation:
 1. Opens the ZIP archive
-2. Iterates through XML files (`.xml` extension)
+2. Iterates through the XML files, in the order of the archive
 3. Extracts records matching the specified tag name
 4. Yields records from all XML files sequentially
 
 Files without a matching element are passed over.
+
+### Which Files Are Read
+
+- Files with the extension `.xml`, in upper or lower case. If such a file is empty or has no XML content, a
+  `FormatParseError` is raised.
+- Files with any other name whose content starts with `<`, after an optional byte order mark and white space.
+  Examples are `.rdf`, `.gml` and names without an extension. HTML files start with `<` too and are also read.
+
+Other files, such as `readme.txt` or images, are passed over. So are directories and the metadata that macOS adds
+(`__MACOSX/`, `.DS_Store`). `list_tables()` gives the names of the files that are read.
+
+With `on_error="skip"` or `"warn"`, a file that cannot be read completely does not end the reading.
 
 ## Error Handling
 
@@ -133,6 +167,7 @@ from iterable import open_iterable
 try:
     # Reading with error handling
     with open_iterable('archive.zip', iterableargs={
+        'format': 'zipxml',
         'tagname': 'item'
     }) as source:
         for row in source:
@@ -156,27 +191,24 @@ except Exception as e:
 - **Comments, unknown entities and unescaped `&`**: comments and processing instructions inside a record have no effect; an unknown entity such as `&nbsp;` and an unescaped `&` stay in the text as they are written. See [XML](xml.md#comments-and-entities).
 - **XML parsing errors**: May indicate malformed XML within the archive
 - **Missing lxml**: Install `lxml` package: `pip install lxml`
+- **"Format 'zip' is not supported"**: Pass `"format": "zipxml"` for `.zip` files
+- **"ZIPXMLSource requires a filename"**: Streams, cloud URLs and compressed archives (`.zip.gz`) are not supported
 - **Empty archive**: ZIP files with no XML files will return empty results
 
 ## Limitations
 
 1. **Read-only**: ZIPXML format does not support writing
 2. **Tag name required**: Must specify the tag name to extract
-3. **Sequential processing**: XML files are processed sequentially, not individually selectable
+3. **Sequential processing**: XML files are processed sequentially; use the XML format to read only one of them
 4. **Memory usage**: Entire XML files are parsed, which may use significant memory for large files
-5. **XML files only**: Only processes files with `.xml` extension within the ZIP
-6. **lxml dependency**: Requires `lxml` package
+5. **XML files only**: Other files in the ZIP are passed over, see [Which Files Are Read](#which-files-are-read)
+6. **File path required**: Reads local files by their path, not streams or cloud URLs
+7. **lxml dependency**: Requires `lxml` package
 
 ## Compression Support
 
-ZIPXML files are already ZIP archives, so additional compression may not provide much benefit. However, they can still be compressed:
-- GZip (`.zip.gz`)
-- BZip2 (`.zip.bz2`)
-- LZMA (`.zip.xz`)
-- LZ4 (`.zip.lz4`)
-- ZIP (`.zip.zip`)
-- Brotli (`.zip.br`)
-- ZStandard (`.zip.zst`)
+ZIPXML files are already compressed ZIP archives. Archives with another compression on top, such as `.zip.gz`, are
+not supported: decompress them first.
 
 ## Performance Considerations
 
