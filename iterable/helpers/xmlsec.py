@@ -661,10 +661,16 @@ def _parse_stream(etree: Any, source: Any, parser: Any, recover: bool) -> Any:
     root = tree.getroot()
     if root is None:
         raise XMLBreakError("no XML document element")
-    errors = list(parser.error_log.filter_from_fatals())
+    # libxml2 2.12 does not report a missing end tag after any other mistake, such as an unknown
+    # entity or namespace prefix. So the end of the document is checked if there is a mistake at all.
+    fatal = list(parser.error_log.filter_from_fatals())
+    errors = fatal or list(parser.error_log)
     if not errors:
         return tree
     tags = _tail_tags(reader.tail, root)
+    if not fatal and not tags:
+        # A long comment follows the root element.
+        return tree
     # ERR_DOCUMENT_END: the root element is closed, and something else follows it. This is not
     # reported after another mistake.
     closed = any(e.type_name == "ERR_DOCUMENT_END" for e in errors) or _has_root_end_tag(root, tags)
