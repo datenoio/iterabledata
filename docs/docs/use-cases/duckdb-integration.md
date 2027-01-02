@@ -162,6 +162,18 @@ with open_iterable('data.jsonl.zst', engine='duckdb') as source:
 # Files automatically closed
 ```
 
+DuckDB itself reads a truncated `.csv.gz` or `.csv.zst` file without an error, as if the data ended at the break.
+The engine finds such files, and gzip files with a wrong checksum, and raises `FormatParseError`:
+
+- For rows, when the reading comes to the end of the data. The first rows of a large file are read without a check.
+- For `totals()` and with `query`, before the first result, because it can depend on all the data.
+
+With `on_error='skip'` or `'warn'` the rows before the break are given; the last of them can be incomplete. If a
+`query` reads other files than the opened one, those files are not checked.
+
+For the check, a gzip file is decompressed one more time. This takes less time than reading it with DuckDB. For
+Zstandard only the sizes in the file are read.
+
 ## Direct DuckDB Queries
 
 You can also use DuckDB directly for more complex queries:

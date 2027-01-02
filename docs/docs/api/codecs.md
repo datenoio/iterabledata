@@ -47,7 +47,7 @@ x86-64, so reads use zlib unless `backend="isal"` is set. Output is always a sta
 | 7-Zip | `.7z` | `[compression]` (`py7zr` 1.0 or later) | Reads [one file of the archive](#archives-with-several-files), unpacked to a temporary file first. Read only: writing raises `WriteNotSupportedError` |
 
 A truncated file raises an error, `EOFError` for most codecs. Snappy and LZO files have no end marker: one that
-breaks off exactly between two blocks looks complete.
+breaks off exactly between two blocks looks complete. The DuckDB engine raises `FormatParseError` for truncated files.
 
 The DuckDB engine only supports **gzip** and **zstd** codecs. Use `engine="internal"` (the default) for other codecs and for [cloud storage](/api/cloud-storage).
 
