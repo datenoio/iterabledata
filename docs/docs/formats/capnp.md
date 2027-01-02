@@ -17,8 +17,8 @@ The Cap'n Proto implementation:
 - Uses `pycapnp` library for reading
 - Requires `schema_file` and `schema_name` parameters
 - Loads schema from .capnp file
-- Reads binary Cap'n Proto data
-- Converts messages to Python dictionaries
+- Reads binary Cap'n Proto data, packed or not packed
+- Converts each message of the file to a Python dictionary
 
 ### Writing
 
@@ -92,6 +92,7 @@ Cap'n Proto files can be compressed with all supported codecs:
 
 - **Missing dependency**: optional libraries raise `ImportError` with an install hint (`pip install 'iterabledata[<extra>]'` when an extra exists).
 - **Write mode**: read-only formats raise `WriteNotSupportedError` or `ValueError` when opened with `mode="w"`.
+- **Damaged files**: a file that is cut off or is not Cap'n Proto data raises `FormatParseError`. `on_error='skip'` or `'warn'` gives the messages before the error.
 - **Bad or unsupported input**: may raise `ValueError`, `OSError`, or library-specific errors.
 - See [Troubleshooting](/getting-started/troubleshooting) for decoding, detection, and engine issues.
 

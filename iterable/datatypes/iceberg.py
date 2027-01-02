@@ -265,10 +265,11 @@ class IcebergIterable(BaseFileIterable):
     def read(self, skip_empty: bool = True) -> dict:
         try:
             row = next(self.iterator)
-            self.pos += 1
-            return row
-        except (StopIteration, EOFError, ValueError):
+        except (EOFError, ValueError) as e:
+            self._handle_parse_failure("A file of the table is damaged", cause=e, row_number=self.pos + 1)
             raise StopIteration from None
+        self.pos += 1
+        return row
 
     def read_batches(self, selection: BatchSelection | None = None):
         """Yield Iceberg scan batches with projection/filter pushdown.

@@ -1,14 +1,36 @@
 """Shared helpers for related datatype implementations.
 
-Holds conversion logic reused by several format modules (graph formats
-backed by NetworkX, RDF formats backed by rdflib) so it is defined once
-instead of being duplicated per module. This module must stay free of
-optional third-party imports: callers pass already-parsed objects in.
+Holds logic reused by several format modules (graph formats backed by
+NetworkX, RDF formats backed by rdflib, binary messages decoded from memory)
+so it is defined once instead of being duplicated per module. This module must
+stay free of optional third-party imports: callers pass already-parsed objects
+in.
 """
 
 from __future__ import annotations
 
+import typing
+
 from ..types import Row
+
+_READ_SIZE = 1 << 20
+
+
+def read_available(source: typing.IO[bytes]) -> tuple[bytes, Exception | None]:
+    """Read a binary source to its end, or to the point where its compressed data is cut off.
+
+    gzip, bz2 and xz streams raise ``EOFError`` there. It is returned with the data before it, so
+    that the caller can decode the complete records and then report the error.
+    """
+    # ``read()`` loses the data that it has when the error comes; ``read1()`` returns it first.
+    read = getattr(source, "read1", source.read)
+    chunks = []
+    try:
+        while chunk := read(_READ_SIZE):
+            chunks.append(chunk)
+    except EOFError as e:
+        return b"".join(chunks), e
+    return b"".join(chunks), None
 
 
 def graph_to_records(graph) -> list[Row]:

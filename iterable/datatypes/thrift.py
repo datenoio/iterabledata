@@ -14,6 +14,7 @@ from typing import Any
 
 from ..base import BaseCodec, BaseFileIterable
 from ..types import Row
+from ._shared import read_available
 
 
 class ThriftIterable(BaseFileIterable):
@@ -46,36 +47,27 @@ class ThriftIterable(BaseFileIterable):
         super().reset()
         self.pos = 0
         if self.mode == "r":
-            try:
-                if hasattr(self.fobj, "seek"):
-                    self.fobj.seek(0)
-                # Read all data
-                data = self.fobj.read()
-                if len(data) == 0:
-                    self.iterator = iter([])
-                else:
-                    # Thrift can contain multiple serialized structs
-                    # This is a simplified implementation
-                    messages = []
-                    transport = TTransport.TMemoryBuffer(data)
-                    protocol = TBinaryProtocol.TBinaryProtocol(transport)
-
-                    # Try to read all structs
-                    while True:
-                        try:
-                            struct = self.struct_class()
-                            struct.read(protocol)
-                            # Convert to dict
-                            msg_dict = {}
-                            for field in struct.__dict__:
-                                msg_dict[field] = getattr(struct, field)
-                            messages.append(msg_dict)
-                        except Exception:
-                            break
-
-                    self.iterator = iter(messages)
-            except Exception:
-                self.iterator = iter([])
+            data, failure = read_available(self.fobj)
+            messages: list[Row] = []
+            transport = TTransport.TMemoryBuffer(data)
+            protocol = TBinaryProtocol.TBinaryProtocol(transport)
+            # The structs follow each other without a length or a count, so only the end of the
+            # data ends them. An error before it means that the rest cannot be read.
+            while transport.cstringio_buf.tell() < len(data):
+                struct = self.struct_class()
+                try:
+                    struct.read(protocol)
+                except Exception as e:
+                    failure = failure or e
+                    break
+                messages.append({field: getattr(struct, field) for field in struct.__dict__})
+            if failure is not None:
+                self._handle_parse_failure(
+                    "The file is damaged or is not Thrift binary data",
+                    cause=failure,
+                    row_number=len(messages) + 1,
+                )
+            self.iterator = iter(messages)
         else:
             # Write mode
             pass
@@ -90,12 +82,9 @@ class ThriftIterable(BaseFileIterable):
 
     def read(self, skip_empty: bool = True) -> dict:
         """Read single Thrift record"""
-        try:
-            row = next(self.iterator)
-            self.pos += 1
-            return row
-        except (StopIteration, EOFError, ValueError):
-            raise StopIteration from None
+        row = next(self.iterator)
+        self.pos += 1
+        return row
 
     def write(self, record: Row) -> None:
         """Write single Thrift record"""

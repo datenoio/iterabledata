@@ -80,6 +80,7 @@ FlatBuffers files can be compressed with all supported codecs:
 
 - **Missing dependency**: optional libraries raise `ImportError` with an install hint (`pip install 'iterabledata[<extra>]'` when an extra exists).
 - **Read-only**: opening with `mode="w"` raises `WriteNotSupportedError` or `ValueError`.
+- **Damaged files**: a compressed file that is cut off raises `FormatParseError`. The content is not decoded, so damage in it is not found.
 - **Bad or unsupported input**: may raise `ValueError`, `OSError`, or library-specific errors.
 - See [Troubleshooting](/getting-started/troubleshooting) for decoding, detection, and engine issues.
 

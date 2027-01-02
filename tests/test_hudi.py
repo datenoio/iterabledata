@@ -1,5 +1,6 @@
 import pytest
 
+from iterable.datatypes import hudi as hudi_module
 from iterable.datatypes.hudi import HudiIterable
 
 try:
@@ -59,3 +60,19 @@ def test_hudi_list_tables():
     except (ValueError, Exception):
         # If catalog/table setup fails, that's expected in test environment
         pass
+
+
+def test_hudi_read_error_is_raised_on_open(monkeypatch, tmp_path):
+    """The whole table is loaded on open, so an error of the library cannot end the data early.
+
+    PyPI has no ``pyhudi`` package; a stand-in for its catalog raises the error.
+    """
+
+    class DamagedCatalog:
+        def load_table(self, path):
+            raise ValueError("Parquet magic bytes not found in footer")
+
+    monkeypatch.setattr(hudi_module, "HudiCatalog", DamagedCatalog, raising=False)
+    monkeypatch.setattr(hudi_module, "HAS_PYHUDI", True)
+    with pytest.raises(ValueError, match="magic bytes"):
+        HudiIterable(str(tmp_path))

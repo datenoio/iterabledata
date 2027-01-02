@@ -149,6 +149,7 @@ Iceberg uses underlying file formats (typically Parquet) which have built-in com
 
 - **Missing dependency**: optional libraries raise `ImportError` with an install hint (`pip install 'iterabledata[<extra>]'` when an extra exists).
 - **Write mode**: read-only formats raise `WriteNotSupportedError` or `ValueError` when opened with `mode="w"`.
+- **Damaged tables**: a data or manifest file that cannot be parsed raises `FormatParseError` when its records are read. `on_error='skip'` or `'warn'` gives the records before the error. Damage inside compressed blocks and missing files raise the error of PyIceberg or PyArrow, such as `OSError` or `FileNotFoundError`.
 - **Bad or unsupported input**: may raise `ValueError`, `OSError`, or library-specific errors.
 - See [Troubleshooting](/getting-started/troubleshooting) for decoding, detection, and engine issues.
 
