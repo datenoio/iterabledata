@@ -23,7 +23,7 @@ Iterable Data supports a wide variety of data formats, from common formats like 
 - **XML/RDF Formats**: XML, RDF/XML, Turtle, N-Triples, N-Quads, N3, TriG, TriX, HDT
 - **Geospatial Formats**: GeoJSON, GeoJSONSeq, GeoParquet, FlatGeobuf, KML, KMZ, GML, Shapefile, GeoPackage, FileGDB, MapInfo MIF, ASCII Grid, E00, LAS, BAG, CZML, GPX, MVT, TopoJSON, DXF, CSVW
 - **Scientific Formats**: XYZ, CIF, PDB, MATLAB MAT, SEG-Y, GRIB2, miniSEED, NetCDF, CDF, FASTA, FASTQ, SAM, BAM, CRAM, BED, GFF3, GTF, genomic VCF, HDF5, Zarr
-- **Business & ML Formats**: EDI, Access MDB, Lotus 1-2-3, WebDataset, fst, IATI
+- **Business & ML Formats**: EDI, Access MDB, Lotus 1-2-3, WebDataset, fst, IATI, SDMX
 - **Graph Formats**: GraphML, GEXF, Graphviz DOT
 - **Log Formats**: Apache Log, GELF, CEF, ILP, OTLP
 - **Web Formats**: HTML, WARC, CDX, MHTML
@@ -159,6 +159,7 @@ Iterable Data supports a wide variety of data formats, from common formats like 
 | [PDB](/formats/pdb) | `.pdb` | Text | Yes | ✅ | ✅ | - | [Details](/formats/pdb) |
 | [RSS](/formats/rss) | `.rss`, `.feed`, `.atom` | Text | No | ✅ | ❌ | `feed` | [Details](/formats/rss) |
 | [SAM](/formats/sam) | `.sam` | Text | Yes | ✅ | ❌ | `alignment` | [Details](/formats/sam) |
+| [SDMX](/formats/sdmx) | `.sdmx.xml`, `.sdmx.json`, `.xml` | Text | No | ✅ | ❌ | `xml` | [Details](/formats/sdmx) |
 | [SEG-Y](/formats/segy) | `.segy`, `.sgy` | Binary | No | ✅ | ❌ | `geophysical` | [Details](/formats/segy) |
 | [TopoJSON](/formats/topojson) | `.topojson` | Text | No | ✅ | ✅ | `topojson` | [Details](/formats/topojson) |
 | [TRIG](/formats/trig) | `.trig` | Text | No | ✅ | ❌ | `rdf` | [Details](/formats/trig) |
@@ -166,7 +167,7 @@ Iterable Data supports a wide variety of data formats, from common formats like 
 | [WebDataset](/formats/webdataset) | `.tar` / `.wds` (`format=webdataset`) | Binary | No | ✅ | ❌ | - | [Details](/formats/webdataset) |
 | [XLSB](/formats/xlsb) | `.xlsb` | Binary | Yes | ✅ | ❌ | `xlsb` | [Details](/formats/xlsb) |
 | [XYZ](/formats/xyz) | `.xyz` | Text | Yes | ✅ | ✅ | - | [Details](/formats/xyz) |
-| [Zipxml](/formats/zipxml) | `.zipxml` | Binary | No | ✅ | ❌ | - | [Details](/formats/zipxml) |
+| [Zipxml](/formats/zipxml) | `.zipxml` / `.zip` (`format=zipxml`) | Binary | No | ✅ | ❌ | - | [Details](/formats/zipxml) |
 | [Zarr](/formats/zarr) | directory store | Binary | Yes | ✅ | ✅ | `zarr` | [Details](/formats/zarr) |
 | [GeoParquet](/formats/geoparquet) | `.parquet` | Binary | Yes | ✅ | ✅ | `pyarrow` | [Details](/formats/geoparquet) |
 | [GeoJSONSeq](/formats/geojsonseq) | `.geojsonl`, `.geojsons` | Text | No | ✅ | ✅ | - | [Details](/formats/geojsonseq) |

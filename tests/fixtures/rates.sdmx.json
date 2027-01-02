@@ -1,0 +1,180 @@
+{
+ "$schema": "https://json.sdmx.org/2.1/sdmx-json-data-schema.json",
+ "meta": {
+  "id": "EXAMPLE",
+  "prepared": "2027-01-01T00:00:00Z",
+  "test": true,
+  "sender": {
+   "id": "EXAMPLE"
+  }
+ },
+ "data": {
+  "dataSets": [
+   {
+    "structure": 0,
+    "action": "Replace",
+    "attributes": [
+     0
+    ],
+    "dimensionGroupAttributes": {
+     ":0:": [
+      "US dollar/Euro"
+     ],
+     ":1:": [
+      "Pound sterling/Euro"
+     ]
+    },
+    "series": {
+     "0:0": {
+      "attributes": [
+       0,
+       0
+      ],
+      "observations": {
+       "0": [
+        1.1064,
+        0
+       ],
+       "1": [
+        1.0752,
+        1
+       ]
+      }
+     },
+     "0:1": {
+      "attributes": [
+       0
+      ],
+      "observations": {
+       "0": [
+        100,
+        0
+       ],
+       "1": [
+        null,
+        2
+       ]
+      }
+     }
+    }
+   }
+  ],
+  "structures": [
+   {
+    "name": "Rates",
+    "dimensions": {
+     "series": [
+      {
+       "id": "FREQ",
+       "keyPosition": 0,
+       "values": [
+        {
+         "id": "M",
+         "name": "Monthly"
+        }
+       ]
+      },
+      {
+       "id": "CURRENCY",
+       "keyPosition": 1,
+       "values": [
+        {
+         "id": "USD",
+         "name": "US dollar"
+        },
+        {
+         "id": "GBP",
+         "name": "Pound sterling"
+        }
+       ]
+      }
+     ],
+     "observation": [
+      {
+       "id": "TIME_PERIOD",
+       "keyPosition": 2,
+       "values": [
+        {
+         "id": "2026-11",
+         "name": "2026-11"
+        },
+        {
+         "id": "2026-12",
+         "name": "2026-12"
+        }
+       ]
+      }
+     ]
+    },
+    "measures": {
+     "observation": [
+      {
+       "id": "OBS_VALUE"
+      }
+     ]
+    },
+    "attributes": {
+     "dataSet": [
+      {
+       "id": "SOURCE",
+       "values": [
+        {
+         "value": "Example"
+        }
+       ]
+      }
+     ],
+     "dimensionGroup": [
+      {
+       "id": "TITLE"
+      }
+     ],
+     "series": [
+      {
+       "id": "UNIT_MULT",
+       "values": [
+        {
+         "id": "0",
+         "name": "Units"
+        }
+       ]
+      },
+      {
+       "id": "DECIMALS",
+       "default": "5",
+       "values": [
+        {
+         "id": "4",
+         "name": "Four"
+        },
+        {
+         "id": "5",
+         "name": "Five"
+        }
+       ]
+      }
+     ],
+     "observation": [
+      {
+       "id": "OBS_STATUS",
+       "values": [
+        {
+         "id": "A",
+         "name": "Normal"
+        },
+        {
+         "id": "P",
+         "name": "Provisional"
+        },
+        {
+         "id": "M",
+         "name": "Missing"
+        }
+       ]
+      }
+     ]
+    }
+   }
+  ]
+ }
+}

@@ -8,7 +8,7 @@ import warnings
 from collections.abc import Callable
 from typing import Any, Literal, Protocol, cast, runtime_checkable
 
-from ..base import BaseIterable
+from ..base import BaseCodec, BaseIterable
 from ..exceptions import FormatDetectionError, IterableDataError, ReadError, WriteNotSupportedError
 from ..types import CodecArgs, IterableArgs
 from .debug import file_io_logger, format_detection_logger, is_debug_enabled
@@ -324,7 +324,8 @@ def _apply_explicit_format(result: FileTypeResult, iterableargs: IterableArgs) -
 
     An explicit format keeps the compression codec named by the file's last extension
     (``x.csv.gz`` with ``format="csv"`` is still gunzipped); an explicit ``codec`` hint
-    selects the codec for names that do not carry one.
+    selects the codec for names that do not carry one. A format that opens the archive itself
+    (``archive_codec``, such as ``zipxml`` for ``x.zip``) gets no codec for it.
     """
     explicit_format = iterableargs.get("format")
     explicit_codec = iterableargs.get("codec")
@@ -335,13 +336,30 @@ def _apply_explicit_format(result: FileTypeResult, iterableargs: IterableArgs) -
         return
     format_id = explicit_format.lower()
     if format_id in _get_format_registry():
-        result["datatype"] = _datatype_class(format_id)
+        datatype = _datatype_class(format_id)
+        result["datatype"] = datatype
         result["success"] = True
         if explicit_codec is None:
             codec_id = _codec_id_from_name(result.get("filename"))
             result["codec"] = _codec_class(codec_id) if codec_id else None
+        if codec_id is not None and codec_id == getattr(datatype, "archive_codec", None):
+            result["codec"] = None
         result["confidence"] = 1.0
         result["detection_method"] = "explicit"
+
+
+_CONTENT_PEEK_SIZE = 8192
+
+
+def _detect_compressed_content(filename: str, result: FileTypeResult, debug: bool) -> FileTypeResult | None:
+    """Run content-based detection against the decompressed start of a local file, if it can be read."""
+    try:
+        with cast(type[BaseCodec], result["codec"])(filename=filename, mode="r", open_it=True) as codec:
+            start = io.BytesIO(codec.fileobj().read(_CONTENT_PEEK_SIZE))
+    except Exception:
+        # The error is reported when the source itself is opened.
+        return None
+    return detect_file_type(filename, fileobj=start, debug=debug)
 
 
 def _disambiguate_extension(
@@ -350,7 +368,10 @@ def _disambiguate_extension(
     """For a shared extension (e.g. .vcf), let content pick the concrete format."""
     if not _extension_is_ambiguous(filename):
         return result
-    refined = _content_detect(filename, is_cloud_uri=is_cloud_uri, cloud_stream=cloud_stream, debug=debug_enabled)
+    if result["codec"] is not None and not is_cloud_uri:
+        refined = _detect_compressed_content(filename, result, debug_enabled)
+    else:
+        refined = _content_detect(filename, is_cloud_uri=is_cloud_uri, cloud_stream=cloud_stream, debug=debug_enabled)
     if refined is not None and refined.get("success"):
         return refined
     return result
@@ -401,15 +422,17 @@ def _detect_source_format(
     """Detect the format via extension, content disambiguation, and explicit hint."""
     debug_enabled = debug or is_debug_enabled()
     result = detect_file_type(filename, debug=debug_enabled)
-    result = _refine_detection_with_content(
-        result,
-        filename,
-        normalized_mode=normalized_mode,
-        is_cloud_uri=is_cloud_uri,
-        cloud_stream=cloud_stream,
-        file_missing=file_missing,
-        debug_enabled=debug_enabled,
-    )
+    # A tag name or a format selects the reader, so the content does not have to.
+    if not result["success"] or not (iterableargs.get("tagname") or iterableargs.get("format")):
+        result = _refine_detection_with_content(
+            result,
+            filename,
+            normalized_mode=normalized_mode,
+            is_cloud_uri=is_cloud_uri,
+            cloud_stream=cloud_stream,
+            file_missing=file_missing,
+            debug_enabled=debug_enabled,
+        )
 
     if file_missing and result["success"] and not _found_under_other_name(result["datatype"], filename):
         raise FileNotFoundError(

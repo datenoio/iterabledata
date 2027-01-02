@@ -236,21 +236,30 @@ def is_flat(filename: str | None = None, filetype: str | None = None) -> bool:
     return bool(extensions) and extensions[-1] in FLAT_TYPES
 
 
-# Extensions that map to more than one unrelated format; content decides.
-_AMBIGUOUS_EXTENSIONS: frozenset[str] = frozenset({"vcf"})
+# Extensions that map to more than one unrelated format; content decides. The value limits the formats
+# that content can select: ``.xml`` is the generic format of many others, so only a sure match counts.
+_AMBIGUOUS_EXTENSIONS: dict[str, frozenset[str] | None] = {
+    "vcf": None,
+    "xml": frozenset({"sdmx-ml"}),
+}
 
 
-def _extension_is_ambiguous(filename: str) -> bool:
-    """Return True if the filename's extension maps to multiple formats."""
+def _format_extension(filename: str) -> str:
+    """Return the last extension of a filename that is not a codec; empty if there is none."""
     parts = filename.lower().rsplit(".", 2)
     if len(parts) < 2:
-        return False
+        return ""
     ext = parts[-1]
     # An extension followed by a codec (e.g. foo.vcf.gz) keeps the format ext
     # in the penultimate position.
     if ext in _get_codec_registry() and len(parts) > 2:
         ext = parts[-2]
-    return ext in _AMBIGUOUS_EXTENSIONS
+    return ext
+
+
+def _extension_is_ambiguous(filename: str) -> bool:
+    """Return True if the filename's extension maps to multiple formats."""
+    return _format_extension(filename) in _AMBIGUOUS_EXTENSIONS
 
 
 # Compound profile suffixes must be resolved before the generic last-dot
@@ -261,6 +270,8 @@ _COMPOUND_FORMATS: dict[str, str] = {
     "otlp.protobuf": "otlp-protobuf",
     "geoparquet": "geoparquet",
     "iati.xml": "iati",
+    "sdmx.xml": "sdmx-ml",
+    "sdmx.json": "sdmx-json",
 }
 
 # Compound suffixes of formats without a reader, whose last extension belongs to another format
@@ -441,6 +452,9 @@ def _apply_ambiguous_extension_content(filename: str, result: FileTypeResult, fi
     if detected is None:
         return
     detected_format, confidence, method = detected
+    allowed = _AMBIGUOUS_EXTENSIONS[_format_extension(filename)]
+    if allowed is not None and detected_format not in allowed:
+        return
     result["datatype"] = _datatype_class(detected_format)
     result["confidence"] = confidence
     result["detection_method"] = method

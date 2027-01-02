@@ -76,7 +76,7 @@ Nested records stay nested if the output format allows it. In flat formats such 
 
 ### Format options
 
-Options go in `iterableargs`. XML always needs the tag that marks a record:
+Options go in `iterableargs`. For XML, name the tag that marks a record:
 
 ```python
 with open_iterable("books.xml", iterableargs={"tagname": "book"}) as source:
@@ -160,7 +160,7 @@ About 90 of the formats can also be written. An asterisk marks experimental supp
 | Columnar | Parquet, ORC, Arrow/Feather, Lance, Vortex |
 | Table formats | Delta Lake, Iceberg, Hudi, DuckLake\*, Paimon\* |
 | Spreadsheets and databases | XLS, XLSX, XLSB, ODS, Lotus 1-2-3\*, SQLite, DuckDB, DBF, Access\*, MySQL dump, PostgreSQL COPY |
-| Statistics and ML | SAS, Stata, SPSS, RData, RDS, fst\*, PC-Axis, ARFF, LIBSVM, NumPy, TFRecord, WebDataset\* |
+| Statistics and ML | SAS, Stata, SPSS, RData, RDS, fst\*, PC-Axis, SDMX\*, ARFF, LIBSVM, NumPy, TFRecord, WebDataset\* |
 | Science | NetCDF, HDF5, NASA CDF, Zarr\*, MATLAB\*, GRIB2\*, SEG-Y\*, miniSEED\*, CIF\*, PDB, XYZ |
 | Genomics | FASTA, FASTQ, SAM, BAM, CRAM, VCF/BCF, BED, GFF3, GTF |
 | Geodata | GeoJSON, GeoJSON sequences, GeoParquet, GeoPackage, Shapefile, FlatGeobuf, GML, KML, KMZ, GPX, TopoJSON, MVT, DXF, FileGDB\*, MapInfo MIF\*, ASCII grid\*, E00\*, LAS\*, BAG\*, CZML\* |
