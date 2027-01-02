@@ -5,7 +5,8 @@ from __future__ import annotations
 import typing
 
 try:
-    from rdflib import Graph
+    from rdflib import Graph, URIRef
+    from rdflib.graph import QuotedGraph
 
     HAS_RDFLIB = True
 except ImportError:
@@ -16,8 +17,33 @@ from ..types import Row
 from ._shared import rdf_term_to_str
 
 
+def _term_to_n3(term) -> str:
+    """Convert an rdflib term to N3 text."""
+    if isinstance(term, QuotedGraph):
+        # Sorted, because rdflib does not keep the order of the statements
+        statements = sorted(" ".join(_term_to_n3(part) for part in statement) for statement in term)
+        return f"{{ {' . '.join(statements)} }}" if statements else "{}"
+    if isinstance(term, URIRef):
+        # URIRef.n3() raises an exception for some URIs that the parser accepts, such as a URI with a space
+        return f"<{term}>"
+    return term.n3()
+
+
+def _term_to_str(term) -> str:
+    """Convert an rdflib term to the value of a record: N3 text for a formula, and the string form for other terms.
+
+    The identifier of a formula is not usable: rdflib numbers the formulas of the whole process, so a
+    formula gets a different identifier each time the file is read.
+    """
+    return _term_to_n3(term) if isinstance(term, QuotedGraph) else rdf_term_to_str(term)
+
+
 class N3Iterable(BaseFileIterable):
-    """N3 RDF format: yields one record per triple (subject, predicate, object)."""
+    """N3 RDF format: yields one record per triple (subject, predicate, object).
+
+    A formula is given as N3 text, such as ``{ ?x <http://example.org/knows> ?y }``. Its statements give
+    no records, because the file does not assert them.
+    """
 
     datamode = "text"
 
@@ -52,9 +78,9 @@ class N3Iterable(BaseFileIterable):
                 self.graph.parse(self.filename, format="n3")
             triples = [
                 {
-                    "subject": rdf_term_to_str(s),
-                    "predicate": rdf_term_to_str(p),
-                    "object": rdf_term_to_str(o),
+                    "subject": _term_to_str(s),
+                    "predicate": _term_to_str(p),
+                    "object": _term_to_str(o),
                 }
                 for s, p, o in self.graph
             ]

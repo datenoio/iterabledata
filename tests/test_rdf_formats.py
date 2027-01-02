@@ -6,7 +6,7 @@ import tempfile
 import pytest
 
 try:
-    from rdflib import ConjunctiveGraph, Graph  # noqa: F401
+    import rdflib  # noqa: F401
 
     HAS_RDFLIB = True
 except ImportError:
@@ -54,6 +54,72 @@ class TestTriG:
         finally:
             os.unlink(path)
 
+    def test_trig_graph_names(self, tmp_path):
+        """``graph`` is the name of the graph, and None for the default graph, as in N-Quads."""
+        path = tmp_path / "graphs.trig"
+        path.write_text(
+            """@prefix ex: <http://example.org/> .
+            ex:a ex:p ex:o . { ex:b ex:p ex:o . }
+            ex:g1 { ex:c ex:p ex:o . }
+            GRAPH ex:g2 { ex:c ex:p ex:o . }
+            ex:g1 { ex:d ex:p ex:o . }
+            ex:empty { }""",
+            encoding="utf-8",
+        )
+        with open_iterable(str(path)) as source:
+            rows = list(source)
+            source.reset()
+            rows_after_reset = list(source)
+        expected = [
+            ("a", None),
+            ("b", None),
+            ("c", "http://example.org/g1"),
+            ("c", "http://example.org/g2"),
+            ("d", "http://example.org/g1"),
+        ]
+        for result in (rows, rows_after_reset):
+            assert sorted(result, key=lambda row: (row["subject"], row["graph"] or "")) == [
+                {
+                    "subject": f"http://example.org/{subject}",
+                    "predicate": "http://example.org/p",
+                    "object": "http://example.org/o",
+                    "graph": graph,
+                }
+                for subject, graph in expected
+            ]
+
+    def test_trig_blank_node_graph_names(self, tmp_path):
+        """The name of a blank-node graph is the identifier that the same node has as a subject."""
+        path = tmp_path / "blank.trig"
+        path.write_text(
+            """@prefix ex: <http://example.org/> .
+            _:g1 { ex:a ex:p ex:o . } _:g2 { ex:b ex:p ex:o . } [] { ex:c ex:p ex:o . }
+            _:g1 ex:name "first" . _:g2 ex:name "second" .""",
+            encoding="utf-8",
+        )
+        with open_iterable(str(path)) as source:
+            rows = list(source)
+        names = {row["object"]: row["subject"] for row in rows if row["graph"] is None}
+        graphs = {row["subject"]: row["graph"] for row in rows if row["graph"] is not None}
+        assert graphs["http://example.org/a"] == names["first"]
+        assert graphs["http://example.org/b"] == names["second"]
+        assert len(rows) == 5
+        assert len(set(graphs.values())) == 3
+        assert all(graph.isalnum() for graph in graphs.values())
+
+    def test_trig_default_graph_agrees_with_nquads(self, tmp_path):
+        statement = "<http://example.org/a> <http://example.org/p> <http://example.org/o>"
+        graphs = {}
+        for name, content in {
+            "data.trig": f"{statement} . <http://example.org/g> {{ {statement} }}",
+            "data.nq": f"{statement} .\n{statement} <http://example.org/g> .\n",
+        }.items():
+            path = tmp_path / name
+            path.write_text(content, encoding="utf-8")
+            with open_iterable(str(path)) as source:
+                graphs[name] = {row.get("graph") for row in source}
+        assert graphs["data.trig"] == graphs["data.nq"] == {None, "http://example.org/g"}
+
 
 @pytest.mark.skipif(not HAS_RDFLIB, reason="rdflib not installed")
 class TestN3:
@@ -87,6 +153,35 @@ class TestN3:
             assert len(rows) >= 1
         finally:
             os.unlink(path)
+
+    def test_n3_formulas(self, tmp_path):
+        """A formula is given as N3 text, and its statements are not records."""
+        path = tmp_path / "rules.n3"
+        path.write_text(
+            """@prefix ex: <http://example.org/> .
+            { ?x ex:knows ?y } => { ?y ex:knows ?x . ?x ex:age 5 } .
+            ex:a ex:says { ex:b ex:says { ex:c ex:name "C"@en } } .
+            ex:b ex:says {} .
+            ex:c ex:says { <http://example.org/with space> ex:p ex:o } .""",
+            encoding="utf-8",
+        )
+        with open_iterable(str(path)) as source:
+            rows = list(source)
+            source.reset()
+            rows_after_reset = list(source)
+        ex = "http://example.org/"
+        expected = [
+            (ex + "a", ex + "says", f'{{ <{ex}b> <{ex}says> {{ <{ex}c> <{ex}name> "C"@en }} }}'),
+            (ex + "b", ex + "says", "{}"),
+            (ex + "c", ex + "says", f"{{ <{ex}with space> <{ex}p> <{ex}o> }}"),
+            (
+                f"{{ ?x <{ex}knows> ?y }}",
+                "http://www.w3.org/2000/10/swap/log#implies",
+                f'{{ ?x <{ex}age> "5"^^<http://www.w3.org/2001/XMLSchema#integer> . ?y <{ex}knows> ?x }}',
+            ),
+        ]
+        for result in (rows, rows_after_reset):
+            assert sorted((row["subject"], row["predicate"], row["object"]) for row in result) == expected
 
 
 @pytest.mark.skipif(not HAS_RDFLIB, reason="rdflib not installed")
