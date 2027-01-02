@@ -20,7 +20,7 @@ except ImportError:
     ConnectionPool = None
 
 from ..types import Row
-from ._sql_base import create_text_table, run_batched_ingest
+from ._sql_base import BatchCounts, create_text_table, run_batched_ingest
 from .core import IngestionResult
 from .identifiers import quote_columns, quote_table_name
 
@@ -55,8 +55,7 @@ def ingest(
         raise ImportError("psycopg is required for PostgreSQL ingestion. Install with: pip install 'psycopg[binary]'")
 
     start_time = time.time()
-    rows_processed = 0
-    rows_inserted = 0
+    counts = BatchCounts()
     rows_updated = 0
     errors: list[str] = []
 
@@ -72,10 +71,11 @@ def ingest(
         if create_table:
             create_text_table(conn.execute, conn.commit, table, first_row)
 
-        rows_processed, rows_inserted = run_batched_ingest(
+        run_batched_ingest(
             itertools.chain([first_row], iterator),
             batch=batch,
             progress=progress,
+            counts=counts,
             insert_batch=lambda rows: _insert_batch(conn, table, rows, mode, upsert_key),
         )
 
@@ -86,8 +86,8 @@ def ingest(
         errors.append(str(e))
 
     return IngestionResult(
-        rows_processed=rows_processed,
-        rows_inserted=rows_inserted,
+        rows_processed=counts.rows_processed,
+        rows_inserted=counts.rows_inserted,
         rows_updated=rows_updated,
         errors=errors,
         elapsed_seconds=time.time() - start_time,

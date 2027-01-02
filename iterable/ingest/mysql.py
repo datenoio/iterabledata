@@ -17,7 +17,7 @@ except ImportError:
     mysql = None
 
 from ..types import Row
-from ._sql_base import create_text_table, run_batched_ingest
+from ._sql_base import BatchCounts, create_text_table, run_batched_ingest
 from .core import IngestionResult
 from .identifiers import quote_columns, quote_table_name
 
@@ -54,10 +54,10 @@ def ingest(
         )
 
     start_time = time.time()
-    rows_processed = 0
-    rows_inserted = 0
+    counts = BatchCounts()
     rows_updated = 0
     errors: list[str] = []
+    conn: Any = None
 
     try:
         parsed = urlparse(db_url.replace("mysql://", "http://"))
@@ -74,29 +74,31 @@ def ingest(
         first_row = next(iterator, None)
         if first_row is None:
             cursor.close()
-            conn.close()
             return IngestionResult(elapsed_seconds=time.time() - start_time)
 
         if create_table:
             create_text_table(cursor.execute, conn.commit, table, first_row, quote_char="`")
 
-        rows_processed, rows_inserted = run_batched_ingest(
+        run_batched_ingest(
             itertools.chain([first_row], iterator),
             batch=batch,
             progress=progress,
+            counts=counts,
             insert_batch=lambda rows: _insert_batch(cursor, conn, table, rows, mode, upsert_key),
         )
 
         conn.commit()
         cursor.close()
-        conn.close()
 
     except Exception as e:
         errors.append(str(e))
+    finally:
+        if conn is not None:
+            conn.close()
 
     return IngestionResult(
-        rows_processed=rows_processed,
-        rows_inserted=rows_inserted,
+        rows_processed=counts.rows_processed,
+        rows_inserted=counts.rows_inserted,
         rows_updated=rows_updated,
         errors=errors,
         elapsed_seconds=time.time() - start_time,
@@ -132,6 +134,10 @@ def _insert_batch(
                 if col not in upsert_key
             ]
         )
+        if not update_clause:
+            # A row with only key columns has nothing to update, and an empty clause is a syntax error.
+            # Assigning a column to itself changes nothing; INSERT IGNORE would also hide other errors.
+            update_clause = f"{quoted_columns[0]} = {quoted_columns[0]}"
         # Identifiers quoted via quote_table_name()/quote_columns(); row values are bound parameters.
         query = f"""INSERT INTO {quoted_table} ({columns_str}) 
                     VALUES ({placeholders})

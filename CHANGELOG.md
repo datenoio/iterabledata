@@ -18,6 +18,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     values raise `FormatParseError`.
   - Predicates on partition columns skip the files that cannot match.
   - Datasets are local and read-only.
+- **SDMX data files** from statistical offices and central banks, read-only and experimental: `sdmx-ml` (XML
+  of SDMX 2.1, 3.0 and 3.1, needs the `xml` extra) and `sdmx-json` (versions 1.0 and 2.x). Each observation is
+  one flat record with its dimensions, `TIME_PERIOD`, `OBS_VALUE` and the attributes of all levels.
+  - Names `*.sdmx.xml` and `*.sdmx.json` select the formats. An `.xml` file is recognized by its content;
+    for other `.json` files use `format="sdmx-json"`.
+  - Truncated files, error messages of the service and data marked for deletion raise `FormatParseError`.
+    The option `include_action` returns deleted data with the column `ACTION`.
 
 ### Changed
 
@@ -30,6 +37,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `UserWarning`.
 - Opening an existing directory as Parquet with `mode="w"` raises `WriteNotSupportedError` instead of
   `IsADirectoryError`.
+- An `.xml` file with an SDMX data message opens with the SDMX reader if neither `tagname` nor `format` is
+  given. Reading it failed before, but `list_tables()` returned its tags; use `format="xml"` for that.
+  `detect_file_type()` with the content of such a file also returns the SDMX reader.
+- Files named `*.sdmx.json` open with the SDMX reader instead of the JSON reader, and `bulk_convert()`
+  removes `.sdmx.json` and `.sdmx.xml` whole from the output name.
 
 ### Fixed
 
@@ -56,6 +68,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     coordinates and GPX `ele`, the entities of HTML count as their characters.
   - After an unknown entity the parser left out every `&amp;`, `&lt;` and `&gt;` in the rest of the file,
     also in other records. They are read now.
+- **Indented GML and RDF/XML files keep nested elements.** With a line break or spaces before the first
+  nested element, as in most files, the element was read as an empty text and its content was lost without
+  an error. Indented files now give the same records as files without indentation, so the records read from
+  existing files change:
+  - GML: `<w>`, a line break and `<z>1</z></w>` gives `{"w": {"w": {"z": "1"}}}` instead of `{"w": ""}`. This
+    includes a geometry in an element with its own name, such as `the_geom`: it is in the properties as well
+    as in `geometry`.
+  - GML: an element with both text and nested elements gives both, with the text in `#text`. It gave only the
+    text: `<w>a<z>1</z></w>` was `{"w": "a"}` and is `{"w": {"w": {"z": "1", "#text": "a"}}}`.
+  - RDF/XML triples: a property with a nested description has an object of type `bnode` instead of an empty
+    `literal`. A property with both text and nested elements still gives the text.
+  - An element with only white space still gives an empty text.
 - **XML-based files with an unescaped `&` keep their text.** `AT & T` was read as `AT  T`, and after the first
   such `&` the parser left out every `&amp;`, `&lt;` and `&gt;` in the rest of the file, also in other records,
   without an error. This applies to XML, ZIP XML, IATI, RDF/XML, GML, KML, KMZ and GPX.
@@ -93,24 +117,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     text. The GML writer writes a list as one text, `['shop', 'flat']`.
 - The KML documentation no longer lists `prefix_strip`. It never had an effect, because the names of KML
   elements do not get into the features. The argument is still accepted.
-- **Indented GML and RDF/XML files keep nested elements.** With a line break or spaces before the first
-  nested element, as in most files, the element was read as an empty text and its content was lost without
-  an error. Indented files now give the same records as files without indentation, so the records read from
-  existing files change:
-  - GML: `<w>`, a line break and `<z>1</z></w>` gives `{"w": {"w": {"z": "1"}}}` instead of `{"w": ""}`. This
-    includes a geometry in an element with its own name, such as `the_geom`: it is in the properties as well
-    as in `geometry`.
-  - GML: an element with both text and nested elements gives both, with the text in `#text`. It gave only the
-    text: `<w>a<z>1</z></w>` was `{"w": "a"}` and is `{"w": {"w": {"z": "1", "#text": "a"}}}`.
-  - RDF/XML triples: a property with a nested description has an object of type `bnode` instead of an empty
-    `literal`. A property with both text and nested elements still gives the text.
-  - An element with only white space still gives an empty text.
 - Reading an `.xml` file without `tagname` says that the parameter is required and how to pass it. The
   message was `'XMLIterable' object has no attribute 'tagname'`, and `on_error="skip"` gave no records.
 - `engine="duckdb"` uses an explicit `format`. A Parquet or JSON Lines file without an extension was parsed
   as CSV.
 - `engine="duckdb"` reads the file `part[1].csv` when it exists. It was treated as a pattern, and the rows of
   `part1.csv` were returned without an error.
+- **`ingest.to_db()` reports what it stored when it fails.** With PostgreSQL, MySQL, SQLite, SQL Server and
+  ClickHouse, `rows_processed` and `rows_inserted` were 0 after an error, although the batches before it were
+  in the table. `rows_inserted` is now the number of rows in these batches, and `rows_processed` the number
+  of rows read.
+- MySQL ingestion: an upsert of rows with only key columns leaves existing rows as they are. The statement had
+  an empty `ON DUPLICATE KEY UPDATE` clause.
+- MySQL, SQLite, SQL Server and ClickHouse ingestion closes the connection when it fails.
 - **ZIP XML: files without records no longer end the reading.** When a file in the archive, other than the
   first one, had no element with the name in `tagname`, the records of all files after it were lost without
   an error. Other subclasses of `ZIPSourceWrapper` were affected too.

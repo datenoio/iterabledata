@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Constructed example data -->
+<mes:StructureSpecificData xmlns:mes="http://www.sdmx.org/resources/sdmxml/schemas/v2_1/message"
+  xmlns:com="http://www.sdmx.org/resources/sdmxml/schemas/v2_1/common"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xmlns:ss="http://www.sdmx.org/resources/sdmxml/schemas/v2_1/data/structurespecific"
+  xmlns:ns1="urn:sdmx:org.sdmx.infomodel.datastructure.DataStructure=EXAMPLE:RATES(1.0):ObsLevelDim:TIME_PERIOD">
+  <mes:Header>
+    <mes:ID>EXAMPLE</mes:ID>
+    <mes:Test>true</mes:Test>
+    <mes:Prepared>2027-01-01T00:00:00Z</mes:Prepared>
+    <mes:Sender id="EXAMPLE"/>
+    <mes:Structure structureID="RATES" dimensionAtObservation="TIME_PERIOD">
+      <com:Structure><Ref agencyID="EXAMPLE" id="RATES" version="1.0"/></com:Structure>
+    </mes:Structure>
+  </mes:Header>
+  <mes:DataSet ss:structureRef="RATES" ss:action="Replace" ss:dataScope="DataStructure" xsi:type="ns1:DataSetType" SOURCE="Example">
+    <Group xsi:type="ns1:Currency" CURRENCY="USD" TITLE="US dollar/Euro"/>
+    <Group xsi:type="ns1:Currency" CURRENCY="GBP" TITLE="Pound sterling/Euro"/>
+    <Series FREQ="M" CURRENCY="USD" UNIT_MULT="0" DECIMALS="4">
+      <Obs TIME_PERIOD="2026-11" OBS_VALUE="1.1064" OBS_STATUS="A"/>
+      <Obs TIME_PERIOD="2026-12" OBS_VALUE="1.0752" OBS_STATUS="P"/>
+    </Series>
+    <Series FREQ="M" CURRENCY="GBP" UNIT_MULT="0" DECIMALS="5">
+      <Obs TIME_PERIOD="2026-11" OBS_VALUE="100" OBS_STATUS="A"/>
+      <Obs TIME_PERIOD="2026-12" OBS_STATUS="M"/>
+    </Series>
+  </mes:DataSet>
+</mes:StructureSpecificData>
