@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import io
 import typing
 
 try:
     import ezdxf
+    from ezdxf.filemanagement import dxf_stream_info
 
     HAS_EZDXF = True
 except ImportError:
@@ -13,6 +15,7 @@ from typing import Any
 
 from ..base import BaseCodec, BaseFileIterable
 from ..exceptions import FormatParseError, ReadError, WriteNotSupportedError
+from ..helpers.streams import stream_path
 
 
 def _dxf_line(entity, entity_dict):
@@ -78,6 +81,15 @@ def _dxf_extract_geometry(entity, entity_dict):
         _dxf_polyline(entity, entity_dict)
 
 
+def _read_dxf_stream(stream: typing.IO[Any]) -> Any:
+    """Read a text DXF document from a stream, with the encoding that the document names."""
+    if isinstance(stream, io.TextIOBase):
+        return ezdxf.read(stream)
+    data = stream.read()
+    info = dxf_stream_info(io.TextIOWrapper(io.BytesIO(data), encoding="utf-8", errors="ignore"))
+    return ezdxf.read(io.TextIOWrapper(io.BytesIO(data), encoding=info.encoding, errors="surrogateescape"))
+
+
 class DXFIterable(BaseFileIterable):
     datamode = "binary"
 
@@ -103,29 +115,19 @@ class DXFIterable(BaseFileIterable):
         super().reset()
         self.pos = 0
         if self.mode == "r":
-            # ezdxf requires a filename
-            if self.filename:
+            path = self.filename or stream_path(self.fobj)
+            if path:
                 try:
-                    self.doc = ezdxf.readfile(self.filename)
+                    self.doc = ezdxf.readfile(path)
                 except Exception as e:
                     raise FormatParseError(
                         format_id="dxf",
                         message=f"Failed to read DXF file: {e}",
-                        filename=self.filename,
-                    ) from e
-            elif hasattr(self.fobj, "name"):
-                try:
-                    self.doc = ezdxf.readfile(self.fobj.name)
-                except Exception as e:
-                    raise FormatParseError(
-                        format_id="dxf",
-                        message=f"Failed to read DXF file: {e}",
-                        filename=getattr(self.fobj, "name", None),
+                        filename=path,
                     ) from e
             else:
-                # Try to read from stream
                 try:
-                    self.doc = ezdxf.read(self.fobj)
+                    self.doc = _read_dxf_stream(self.fobj)
                 except Exception as e:
                     raise ReadError(
                         message=f"Failed to read DXF from stream: {e}",
@@ -176,11 +178,6 @@ class DXFIterable(BaseFileIterable):
             except Exception:
                 return 0
         return 0
-
-    def close(self):
-        if hasattr(self, "doc"):
-            self.doc.close()
-        super().close()
 
     def read(self, skip_empty: bool = True) -> dict:
         entity = next(self.iterator)

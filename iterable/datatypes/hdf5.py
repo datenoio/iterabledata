@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import typing
 
 try:
@@ -13,7 +14,8 @@ from typing import Any
 
 from ..base import BaseCodec, BaseFileIterable
 from ..convert.batch import BatchSelection, chunk_rows, resolve_row_window
-from ..exceptions import FormatNotSupportedError, ReadError, WriteError, WriteNotSupportedError
+from ..exceptions import FormatNotSupportedError, WriteError, WriteNotSupportedError
+from ..helpers.streams import stream_path
 from ..types import Row
 
 DEFAULT_BATCH_SIZE = 1024
@@ -48,19 +50,7 @@ class HDF5Iterable(BaseFileIterable):
         super().reset()
         self.pos = 0
         if self.mode == "r":
-            # HDF5 requires file path or file-like object
-            if self.filename:
-                self.h5file = h5py.File(self.filename, "r")
-            else:
-                # Try to use file object if it has a name
-                if hasattr(self.fobj, "name"):
-                    self.h5file = h5py.File(self.fobj.name, "r")
-                else:
-                    raise ReadError(
-                        "HDF5 file reading requires filename or named file object",
-                        filename=None,
-                        error_code="RESOURCE_REQUIREMENT_NOT_MET",
-                    )
+            self.h5file = h5py.File(self._source(), "r")
 
             if self.dataset_path in self.h5file:
                 self.dataset = self.h5file[self.dataset_path]
@@ -79,6 +69,16 @@ class HDF5Iterable(BaseFileIterable):
                     filename=None,
                     error_code="RESOURCE_REQUIREMENT_NOT_MET",
                 )
+
+    def _source(self) -> Any:
+        """What h5py opens: a path, a stream, or the document in memory when going back is slow or impossible."""
+        path = self.filename or stream_path(self.fobj)
+        if path:
+            return path
+        fobj = typing.cast(typing.IO[Any], self.fobj)
+        if self.codec is None and fobj.seekable():
+            return fobj
+        return io.BytesIO(fobj.read())
 
     def __iterator(self):
         """Iterator for reading HDF5 dataset"""

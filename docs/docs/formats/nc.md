@@ -28,7 +28,7 @@ Read NetCDF datasets as one record per index along a chosen dimension. NetCDF is
 
 ### Reading
 
-- Opens a local filename (or a file object with a `name` attribute); bare streams are not supported
+- Opens a local filename or an open file; other streams and compressed files are loaded in memory
 - Iterates along `dimension` (default: unlimited dimension, else the first dimension)
 - Each record maps variable names to scalars or arrays for that dimension index
 - Variables that do not use the target dimension are repeated on every record

@@ -73,9 +73,9 @@ FAMILIES: dict[str, Family] = {
         "*/codecs/*",
     ),
     "scientific": Family(
-        "hdf5,netcdf,npy",
-        ["tests/test_numpy.py"],
-        "*/datatypes/numpy.py",
+        "hdf5,netcdf,npy,dxf",
+        ["tests/test_numpy.py", "tests/test_named_streams.py"],
+        "*/datatypes/numpy.py,*/helpers/streams.py",
     ),
     "database": Family(
         "db",

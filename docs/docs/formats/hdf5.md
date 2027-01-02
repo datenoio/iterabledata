@@ -18,7 +18,7 @@ The HDF5 implementation:
 - Requires `dataset_path` parameter to specify which dataset to read
 - Supports 1D and 2D arrays
 - Handles structured arrays (tables)
-- Requires file path (not stream)
+- Reads paths and binary streams; compressed files and streams that cannot seek are loaded in memory
 
 ### Writing
 
@@ -75,7 +75,7 @@ with open_iterable('output.h5', mode='w', iterableargs={
 
 1. **h5py dependency**: Requires `h5py` package
 2. **Dataset path required**: Must specify which dataset to read/write
-3. **File path required**: Requires filename, not stream
+3. **File path required for writing**: Writing requires a filename, not a stream
 4. **Flat data only**: Only supports tabular/array data
 5. **Structure complexity**: Complex HDF5 structures may require manual handling
 

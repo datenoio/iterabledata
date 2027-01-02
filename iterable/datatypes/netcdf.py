@@ -15,7 +15,8 @@ from typing import Any
 
 from ..base import BaseCodec, BaseFileIterable
 from ..convert.batch import BatchSelection, chunk_rows, resolve_row_window
-from ..exceptions import ReadError, WriteNotSupportedError
+from ..exceptions import WriteNotSupportedError
+from ..helpers.streams import stream_path
 
 DEFAULT_BATCH_SIZE = 1024
 
@@ -101,21 +102,12 @@ class NetCDFIterable(BaseFileIterable):
         super().reset()
         self.pos = 0
         if self.mode == "r":
-            if self.filename:
-                self.nc_dataset = netCDF4.Dataset(self.filename, "r")
-            elif hasattr(self.fobj, "read") and hasattr(self.fobj, "name"):
-                # netCDF4 requires a filename or memory mapping, but from python 3 file obj it's tricky without a name.
-                # If it has a name, we use it.
-                self.nc_dataset = netCDF4.Dataset(self.fobj.name, "r")
+            path = self.filename or stream_path(self.fobj)
+            if path:
+                self.nc_dataset = netCDF4.Dataset(path, "r")
             else:
-                # If we have a stream of bytes but no filename, netCDF4 can read from memory if we pass the bytes.
-                # But BaseFileIterable usually gives us a stream.
-                # For now, let's require a filename or a named stream.
-                raise ReadError(
-                    "NetCDF reading currently requires a filename or a file object with a name attribute",
-                    filename=None,
-                    error_code="RESOURCE_REQUIREMENT_NOT_MET",
-                )
+                # netCDF4 opens paths and documents in memory, not streams. The name is only a label.
+                self.nc_dataset = netCDF4.Dataset("stream", "r", memory=self.fobj.read())
 
             self.iterator = self.__iterator()
         else:
