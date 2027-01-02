@@ -1,0 +1,5 @@
+STRUCTURE,STRUCTURE_ID,ACTION,FREQ,CURRENCY,TIME_PERIOD,OBS_VALUE,SOURCE,TITLE,UNIT_MULT,DECIMALS,OBS_STATUS
+datastructure,EXAMPLE:RATES(1.0),R,M,USD,2026-11,1.1064,Example,US dollar/Euro,0,4,A
+datastructure,EXAMPLE:RATES(1.0),R,M,USD,2026-12,1.0752,Example,US dollar/Euro,0,4,P
+datastructure,EXAMPLE:RATES(1.0),R,M,GBP,2026-11,100,Example,Pound sterling/Euro,0,5,A
+datastructure,EXAMPLE:RATES(1.0),R,M,GBP,2026-12,,Example,Pound sterling/Euro,0,5,M

@@ -566,7 +566,7 @@ Other dots belong to the name, so that `report.v1.csv` and `report.v2.csv` get d
 | `report.v1.2.csv` | `report.v1.2` | `csv` | `report.v1.2.parquet` |
 | `traces.otlp.json` | `traces` | `otlp.json` | `traces.parquet` |
 
-The last extension is always removed, even if it is not a known format. Two kinds of extension are removed together with the one before them: a compression extension after a known format (`.csv.gz`), and a format extension that has two parts (`.otlp.json`, `.iati.xml`).
+The last extension is always removed, even if it is not a known format. Two kinds of extension are removed together with the one before them: a compression extension after a known format (`.csv.gz`), and a format extension that has two parts (`.otlp.json`, `.iati.xml`, `.sdmx.xml`, `.sdmx.json`).
 
 #### `to_ext` (str, optional)
 

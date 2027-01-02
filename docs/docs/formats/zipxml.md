@@ -123,7 +123,7 @@ with open_iterable('archive.zip', iterableargs={'format': 'zipxml', 'tagname': '
 |-----------|------|---------|----------|-------------|
 | `format` | str | None | For `.zip` | `"zipxml"`. Not needed for files with the extension `.zipxml`. |
 | `tagname` | str | None | **Yes** | XML tag name to extract records from. All elements matching this tag will be converted to records. |
-| `prefix_strip` | bool | `True` | No | Strip XML namespace prefixes from element and attribute names. Set to `False` to preserve namespace prefixes. |
+| `prefix_strip` | bool | `True` | No | Strip XML namespace prefixes from element and attribute names. Set to `False` to preserve them: `dc:title` instead of `title`. See [XML](xml.md#namespace-prefixes). |
 
 ## ZIPXML Structure
 

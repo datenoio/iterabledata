@@ -62,7 +62,7 @@ print(f"Inserted: {result.rows_inserted} rows")
 - `progress`: Optional progress callback function
 
 **Returns:** `IngestionResult` object with:
-- `rows_processed`: Total rows processed
+- `rows_processed`: Rows read from the source
 - `rows_inserted`: Rows inserted
 - `rows_updated`: Rows updated (for upsert mode)
 - `errors`: List of error messages
@@ -308,6 +308,10 @@ if result.errors:
 else:
     print("Ingestion completed successfully!")
 ```
+
+The ingestion stops at the first error. With PostgreSQL, MySQL, SQLite, SQL Server and ClickHouse, the batches
+before the error stay in the table, and `rows_inserted` is the number of rows in them. `rows_processed` also
+counts the rows that were read but not stored: those in the batch that failed.
 
 ## Performance Tips
 

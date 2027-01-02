@@ -70,7 +70,12 @@ with open_iterable('output.gml', mode='w') as dest:
 
 ## Parameters
 
-- `prefix_strip` (bool): Strip XML namespace prefixes (default: `True`)
+- `prefix_strip` (bool): Strip XML namespace prefixes from the names of properties (default: `True`).
+  Application schemas often have elements that differ only in their namespace, such as `gml:name` and
+  `app:name`. With `True` both are the property `name`, and the last one in the feature replaces the other.
+  With `False` both are kept, as `gml:name` and `app:name`. Nested elements and their attributes keep their
+  prefix too: `@xlink:href`. The prefix is the one in the document; see [XML](xml.md#namespace-prefixes).
+  Writing such names to GML is not supported and raises `ValueError`.
 - `feature_member` (str) or `tagname` (str): Name of the feature member element, with or without a
   prefix (`wfs:member`). Members are matched by local name in any namespace; after the given name,
   `featureMember` (GML 2/3, also in a service's own namespace such as `app:featureMember`), `member`
