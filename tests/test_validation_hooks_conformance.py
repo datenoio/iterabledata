@@ -53,8 +53,18 @@ def _message_classes() -> dict:
     return available
 
 
+class _ThriftStruct:
+    """Stands for a struct class that the Thrift compiler generates; the hook rejects all records."""
+
+
 def _extra_iterableargs(format_id: str, tmp_path) -> dict:
     """Documented iterableargs a format needs to be constructed in write mode."""
+    if format_id == "capnp":
+        # Not a copy in tmp_path: pycapnp aborts when it loads a schema ID again from another path.
+        schema_file = os.path.join(os.path.dirname(__file__), "fixtures", "person.capnp")
+        return {"schema_file": schema_file, "schema_name": "Person"}
+    if format_id == "thrift":
+        return {"struct_class": _ThriftStruct}
     if format_id == "xml":
         return {"tagname": "item"}
     if format_id == "ddb":
