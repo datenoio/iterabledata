@@ -9,6 +9,37 @@ Protocol Buffers (protobuf) is a language-neutral, platform-neutral extensible m
 - `.pb` - Protocol Buffers files
 - `.protobuf` - Protocol Buffers files (alias)
 
+## File Layout
+
+A file is a sequence of messages of one type. Each message follows its length in bytes, which is a varint:
+
+```
+[length][message][length][message]...
+```
+
+This is the usual layout for several messages in one file. These functions read and write it too:
+
+- Java: `writeDelimitedTo()` and `parseDelimitedFrom()`
+- C++: `SerializeDelimitedToOstream()` and `ParseDelimitedFromZeroCopyStream()`
+- Python: `google.protobuf.proto.serialize_length_prefixed()` and `parse_length_prefixed()`
+
+A file with one serialized message and no length, as `SerializeToString()` returns it, has a different layout and cannot be read.
+
+### Files written by version 1.3.0 and earlier
+
+Earlier versions wrote each length as 4 little-endian bytes, which the reader could not read back. Reading such a file raises `FormatParseError`. Use `length_prefix` to read it:
+
+```python
+with open_iterable('old.pb', iterableargs={
+    'message_class': MyMessage,
+    'length_prefix': 'fixed32'
+}) as source:
+    for row in source:
+        print(row)
+```
+
+The layout is not detected, because some files are valid in both. For a program that expects the old layout, write with the same option.
+
 ## Implementation Details
 
 ### Reading
@@ -18,15 +49,15 @@ The Protobuf implementation:
 - Requires `message_class` parameter (the generated message class)
 - Reads messages sequentially from binary stream
 - Converts protobuf messages to Python dictionaries
-- Handles varint-encoded message sizes
+- Reads the varint length before each message
+- Returns a message without data as an empty dictionary
 
 ### Writing
 
 Writing support:
 - Serializes dictionaries to protobuf messages
 - Requires `message_class` parameter
-- Writes varint-encoded message sizes
-- Writes serialized message data
+- Writes the length of each message as a varint, then the serialized message
 
 ### Key Features
 
@@ -59,6 +90,7 @@ with open_iterable('output.pb', mode='w', iterableargs={
 ## Parameters
 
 - `message_class`: **Required** - The generated protobuf message class from .proto file
+- `length_prefix`: Encoding of the length before each message: `'varint'` (default) or `'fixed32'`, the 4 little-endian bytes that version 1.3.0 and earlier wrote
 
 ## Limitations
 
@@ -66,7 +98,7 @@ with open_iterable('output.pb', mode='w', iterableargs={
 2. **Schema required**: Must have generated message classes from .proto files
 3. **Binary format**: Not human-readable
 4. **Message class required**: Cannot work without the message class
-5. **Varint encoding**: Simplified varint encoding implementation
+5. **Length-delimited files only**: A single message without a length before it cannot be read
 
 ## Compression Support
 
@@ -91,6 +123,7 @@ Protobuf files can be compressed with all supported codecs:
 
 - **Missing dependency**: optional libraries raise `ImportError` with an install hint (`pip install 'iterabledata[<extra>]'` when an extra exists).
 - **Write mode**: read-only formats raise `WriteNotSupportedError` or `ValueError` when opened with `mode="w"`.
+- **Damaged files**: a file that is cut off inside a message or its length, or that has a message that cannot be decoded, raises `FormatParseError`. `on_error='skip'` or `'warn'` gives the messages before the error. A file that is cut off between two messages looks complete.
 - **Bad or unsupported input**: may raise `ValueError`, `OSError`, or library-specific errors.
 - See [Troubleshooting](/getting-started/troubleshooting) for decoding, detection, and engine issues.
 
