@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import math
 import os
+import reprlib
 import typing
 
 try:
@@ -13,6 +15,7 @@ except ImportError:
 from typing import Any
 
 from ..base import BaseCodec, BaseFileIterable
+from ..exceptions import WriteError
 from ..types import Row
 from ._shared import read_available
 
@@ -55,6 +58,79 @@ def _unpack(data: bytes) -> bytes:
         del words[len(words) // 8 * 8 :]
         words.append(0)
     return bytes(words)
+
+
+def _fill_struct(builder: Any, record: dict[str, Any], path: str = "") -> None:
+    """Store ``record`` in a struct builder; raise ``WriteError`` for a value that it cannot hold.
+
+    The ``from_dict()`` of ``pycapnp`` loses values without an error: it skips a field with the name
+    ``which``, decodes a string for a ``Data`` field as base64, and keeps the last of two members of
+    a union.
+    """
+    schema = builder.schema
+    members = [name for name in schema.union_fields if name in record]
+    if len(members) > 1:
+        raise WriteError(
+            f"Cap'n Proto union {path or 'of the record'} holds one value, but the record has {', '.join(members)}",
+            error_code="INVALID_VALUE",
+        )
+    for name, value in record.items():
+        field_path = f"{path}.{name}" if path else str(name)
+        if name not in schema.fieldnames:
+            raise WriteError(
+                f"Cap'n Proto schema has no field {field_path!r}",
+                error_code="UNKNOWN_OUTPUT_FIELDS",
+            )
+        _store(builder, name, value, field_path)
+
+
+def _store(builder: Any, key: str | int, value: Any, path: str) -> None:
+    """Store ``value`` in the field ``key`` of a struct builder, or the element ``key`` of a list builder."""
+    in_struct = isinstance(builder, capnp._DynamicStructBuilder)
+    try:
+        if isinstance(value, dict):
+            # The structs of a list exist when the list does.
+            child = builder.init(key) if in_struct else builder[key]
+            stored = isinstance(child, capnp._DynamicStructBuilder)
+        elif isinstance(value, (list, tuple)):
+            child = builder.init(key, len(value))
+            stored = isinstance(child, capnp._DynamicListBuilder)
+        else:
+            if in_struct:
+                setattr(builder, key, value)
+                stored = _is_same(builder._get(key), value)
+            else:
+                builder[key] = value
+                stored = _is_same(builder[key], value)
+    except Exception as e:
+        raise _value_error(path, value) from e
+    if not stored:
+        raise _value_error(path, value)
+
+    if isinstance(value, dict):
+        _fill_struct(child, value, path)
+    elif isinstance(value, (list, tuple)):
+        for index, item in enumerate(value):
+            _store(child, index, item, f"{path}[{index}]")
+
+
+def _is_same(stored: Any, value: Any) -> bool:
+    """Tell if a builder holds ``value``, and not what ``pycapnp`` made of it."""
+    if isinstance(stored, (str, bytes)):
+        return bool(stored == value)
+    if isinstance(stored, float):
+        # Float32 rounds values, which is normal, but turns large ones into infinity.
+        return math.isfinite(stored) or not math.isfinite(value)
+    # An enum accepts any number, but only has a name for those of the schema.
+    str(stored)
+    return True
+
+
+def _value_error(path: str, value: Any) -> WriteError:
+    return WriteError(
+        f"Cap'n Proto field {path!r} cannot hold {reprlib.repr(value)}",
+        error_code="INVALID_VALUE",
+    )
 
 
 class CapnpIterable(BaseFileIterable):
@@ -139,7 +215,7 @@ class CapnpIterable(BaseFileIterable):
         return row
 
     def write(self, record: Row) -> None:
-        """Write single Cap'n Proto record"""
+        """Write one record as a packed message; raise ``WriteError`` if the schema cannot hold a value."""
         # Apply validation hooks if configured
         if self._validation_hooks:
             validated = self._apply_validation_hooks(record)
@@ -147,9 +223,9 @@ class CapnpIterable(BaseFileIterable):
                 return  # Don't write invalid row
             record = validated
 
-        message = self.message_class.from_dict(record)
-        packed = message.to_bytes_packed()
-        self.fobj.write(packed)
+        message = self.message_class.new_message()
+        _fill_struct(message, record)
+        self.fobj.write(message.to_bytes_packed())
 
     def write_bulk(self, records: list[Row]) -> None:
         """Write bulk Cap'n Proto records"""
