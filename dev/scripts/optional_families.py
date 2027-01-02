@@ -87,6 +87,11 @@ FAMILIES: dict[str, Family] = {
         ["tests/test_delta.py", "tests/test_iceberg.py"],
         "*/datatypes/delta.py,*/datatypes/iceberg.py",
     ),
+    "rdf": Family(
+        "rdf",
+        ["tests/test_rdf_formats.py", "tests/test_turtle.py"],
+        "*/datatypes/n3.py,*/datatypes/trig.py,*/datatypes/trix.py,*/datatypes/turtle.py",
+    ),
     # The main test job covers the standard-library JSON and gzip paths; this family runs the
     # JSON, JSON Lines, CSV and gzip tests with msgspec, orjson and isal installed.
     "fast": Family(
