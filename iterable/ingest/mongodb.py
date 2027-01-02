@@ -144,5 +144,10 @@ def _upsert_batch(collection: Any, rows: list[Row], upsert_key: str | list[str])
 
     for row in rows:
         # Build filter for upsert
-        filter_dict = {key: row.get(key) for key in upsert_key if row.get(key) is not None}
-        collection.replace_one(filter_dict, row, upsert=True)
+        filter_dict = {key: row.get(key) for key in upsert_key}
+        if any(value is None for value in filter_dict.values()):
+            # The row identifies no document. A filter without the key matches any document, and a filter with
+            # None matches all documents that have no key. SQL databases store such a row as a new one.
+            collection.insert_one(dict(row))  # a copy, because insert_one() adds "_id" to its argument
+        else:
+            collection.replace_one(filter_dict, row, upsert=True)

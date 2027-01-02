@@ -232,7 +232,12 @@ result = ingest.to_db(
 
 - Requires `pymongo` package
 - Document-based storage
-- Upsert uses `replace_one` with `upsert=True`
+- Upsert uses `replace_one` with `upsert=True`. `rows_updated` counts all rows of an upsert, also those stored as
+  new documents
+- In upsert mode, a row is stored as a new document if a field of `upsert_key` is missing or `None`. SQL databases do
+  the same with NULL in a unique key. If you ingest such a row again, it is stored again
+- A unique index on the `upsert_key` fields treats a missing field as a value, unlike in SQL. MongoDB rejects the
+  second document without the field, and the ingestion stops with an error
 - Connection URL format: `mongodb://host:port/dbname`
 
 ### MySQL
