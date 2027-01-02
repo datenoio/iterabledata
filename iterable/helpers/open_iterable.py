@@ -324,8 +324,7 @@ def _apply_explicit_format(result: FileTypeResult, iterableargs: IterableArgs) -
 
     An explicit format keeps the compression codec named by the file's last extension
     (``x.csv.gz`` with ``format="csv"`` is still gunzipped); an explicit ``codec`` hint
-    selects the codec for names that do not carry one. A format that opens the archive itself
-    (``archive_codec``, such as ``zipxml`` for ``x.zip``) gets no codec for it.
+    selects the codec for names that do not carry one.
     """
     explicit_format = iterableargs.get("format")
     explicit_codec = iterableargs.get("codec")
@@ -342,10 +341,18 @@ def _apply_explicit_format(result: FileTypeResult, iterableargs: IterableArgs) -
         if explicit_codec is None:
             codec_id = _codec_id_from_name(result.get("filename"))
             result["codec"] = _codec_class(codec_id) if codec_id else None
-        if codec_id is not None and codec_id == getattr(datatype, "archive_codec", None):
-            result["codec"] = None
         result["confidence"] = 1.0
         result["detection_method"] = "explicit"
+
+
+def _leave_codec_to_reader(result: FileTypeResult) -> None:
+    """Drop the codec that the reader handles itself, so that the reader gets the filename.
+
+    The reader names it in ``archive_codec``: ``zipxml`` opens ``x.zip``, and pysam ``x.vcf.gz``.
+    """
+    own_codec = getattr(result["datatype"], "archive_codec", None)
+    if own_codec is not None and result["codec"] is _codec_class(own_codec):
+        result["codec"] = None
 
 
 _CONTENT_PEEK_SIZE = 8192
@@ -441,6 +448,7 @@ def _detect_source_format(
 
     # Explicit format always wins (e.g. format=ducklake on a .duckdb catalog path).
     _apply_explicit_format(result, iterableargs)
+    _leave_codec_to_reader(result)
 
     if not result["success"]:
         from ..exceptions import FormatNotSupportedError

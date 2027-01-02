@@ -75,7 +75,8 @@ Requires `pysam`.
 ## Error Handling
 
 - **ImportError**: missing `pysam` — install `iterabledata[alignment]` or `[bio]`
-- **ValueError**: no filename provided (streams are not supported)
+- **ValueError**: no filename provided (streams are not supported), or a CRAM file that was compressed again, such as
+  `.cram.gz` — decompress the file first
 - **ValueError**: unable to open CRAM — provide `reference_filename` when required
 - **ValueError**: unable to decode CRAM records at read time — the file may be truncated/corrupt or require a reference; htslib's opaque decode errors are wrapped with this guidance
 - **I/O / pysam errors**: other corrupt CRAM or missing reference scenarios as raised by pysam

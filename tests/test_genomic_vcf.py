@@ -1,6 +1,9 @@
 """Tests for genomic VCF/BCF support and .vcf content disambiguation."""
 
+import bz2
+import gzip
 import io
+from pathlib import Path
 
 import pytest
 
@@ -104,3 +107,78 @@ class TestGenomicVCFReading:
 
         with pytest.raises(ValueError, match="requires a filename"):
             GenomicVCFIterable(stream=io.BytesIO(b"##fileformat=VCFv4.2\n"))
+
+
+def _rows(path, **kwargs):
+    from iterable import open_iterable
+
+    with open_iterable(str(path), **kwargs) as source:
+        return list(source)
+
+
+@pytest.fixture
+def bgzip_vcf(tmp_path):
+    """The genomic fixture in the form in which genomic VCF is distributed."""
+    path = tmp_path / "x.vcf.gz"
+    pysam.tabix_compress(GENOMIC_FIXTURE, str(path))
+    return path
+
+
+class TestCompressedGenomicVCF:
+    @pytest.mark.parametrize("kwargs", [{}, {"format": "genomic_vcf"}, {"iterableargs": {"codec": "gzip"}}])
+    def test_bgzip_gives_the_rows_of_the_plain_file(self, bgzip_vcf, kwargs):
+        from iterable import open_iterable
+        from iterable.datatypes.genomic_vcf import GenomicVCFIterable
+
+        expected = _rows(GENOMIC_FIXTURE)
+        assert len(expected) == 5
+        with open_iterable(str(bgzip_vcf), **kwargs) as source:
+            assert isinstance(source, GenomicVCFIterable)
+            assert list(source) == expected
+            source.reset()
+            assert list(source) == expected
+
+    def test_plain_gzip_error_names_bgzip(self, tmp_path):
+        from iterable.exceptions import ReadError
+
+        path = tmp_path / "x.vcf.gz"
+        path.write_bytes(gzip.compress(Path(GENOMIC_FIXTURE).read_bytes()))
+        for kwargs in ({}, {"format": "genomic_vcf"}):
+            with pytest.raises(ReadError, match="Compress it with bgzip"):
+                _rows(path, **kwargs)
+
+    def test_codec_that_pysam_cannot_read(self, tmp_path):
+        path = tmp_path / "x.vcf.bz2"
+        path.write_bytes(bz2.compress(Path(GENOMIC_FIXTURE).read_bytes()))
+        with pytest.raises(ValueError, match="codec not supported.*Decompress the file first"):
+            _rows(path)
+
+    def test_bcf_compressed_again(self, tmp_path):
+        from iterable.exceptions import ReadError
+
+        bcf = tmp_path / "x.bcf"
+        with pysam.VariantFile(GENOMIC_FIXTURE) as source:
+            with pysam.VariantFile(str(bcf), "wb", header=source.header) as target:
+                for record in source:
+                    target.write(record)
+        assert [row["POS"] for row in _rows(bcf)] == [row["POS"] for row in _rows(GENOMIC_FIXTURE)]
+
+        path = tmp_path / "x.bcf.gz"
+        path.write_bytes(gzip.compress(bcf.read_bytes()))
+        with pytest.raises(ReadError, match="decompress it first"):
+            _rows(path)
+
+    @pytest.mark.parametrize("compress", ["gzip", "bgzip"])
+    def test_compressed_vcard_keeps_the_vcard_reader(self, tmp_path, compress):
+        pytest.importorskip("vobject")
+        from iterable import open_iterable
+        from iterable.datatypes.vcf import VCFIterable
+
+        path = tmp_path / "contact.vcf.gz"
+        if compress == "gzip":
+            path.write_bytes(gzip.compress(Path(VCARD_FIXTURE).read_bytes()))
+        else:
+            pysam.tabix_compress(VCARD_FIXTURE, str(path))
+        with open_iterable(str(path)) as source:
+            assert isinstance(source, VCFIterable)
+            assert list(source) == _rows(VCARD_FIXTURE)

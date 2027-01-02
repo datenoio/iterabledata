@@ -12,6 +12,7 @@ SAM is the tab-delimited text format for genomic sequence alignments. IterableDa
 ## File Extensions
 
 - `.sam` — Sequence Alignment/Map text
+- `.sam.gz` — the same, compressed with gzip or bgzip
 
 ## Implementation Details
 
@@ -65,7 +66,7 @@ Requires `pysam`.
 ## Error Handling
 
 - **ImportError**: missing `pysam` — install `iterabledata[alignment]` or `[bio]`
-- **ValueError**: no filename provided
+- **ValueError**: no filename provided, or a codec other than gzip, such as `.sam.bz2` — decompress the file first
 - **I/O / pysam errors**: malformed SAM or missing references as raised by pysam
 - Format is registered **writable=False**
 
