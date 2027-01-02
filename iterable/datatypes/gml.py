@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import typing
+from collections import defaultdict
 from typing import Any
 
 import lxml.etree as etree
@@ -89,9 +90,11 @@ _GML_NON_PROPERTY_TAGS = _GML_GEOMETRY_TAGS + ["geometry", "geometryProperty", "
 def _extract_feature_properties(elem, prefix_strip=True):
     """Extract non-geometry child elements as GeoJSON feature properties.
 
-    With ``prefix_strip=False`` the names at every level keep their namespace prefix, ``prefix:name``.
+    The values of elements with the same name are joined into a list, as :func:`etree_to_dict` does at the
+    levels below. With ``prefix_strip=False`` the names at every level keep their namespace prefix,
+    ``prefix:name``.
     """
-    properties = {}
+    values = defaultdict(list)
     for child in child_elements(elem):
         child_tag = child.tag.rsplit("}", 1)[-1]
         # Skip geometry elements
@@ -101,11 +104,11 @@ def _extract_feature_properties(elem, prefix_strip=True):
             child_tag = prefixed_name(child)
         if child_elements(child):
             # Nested structure. The white space of an indented file is not in it; other text is its "#text".
-            properties[child_tag] = etree_to_dict(child, prefix_strip)
+            values[child_tag].append(etree_to_dict(child, prefix_strip))
         else:
             text = element_text(child)
-            properties[child_tag] = text.strip() if text else None
-    return properties
+            values[child_tag].append(text.strip() if text else None)
+    return {name: v[0] if len(v) == 1 else v for name, v in values.items()}
 
 
 def _find_gml_element(elem, tag, ns):

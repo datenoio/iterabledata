@@ -218,3 +218,72 @@ def test_gml_indentation_does_not_hide_nested_elements(tmp_path, space):
 def test_gml_property_with_white_space_or_text(tmp_path, element, value):
     (row,) = _read_gml(tmp_path, NESTED_GML.replace("<name>A</name>", element).replace("<w><z>1</z><z>2</z></w>", ""))
     assert row["properties"]["w"] == value
+
+
+REPEATED_GML = (
+    '<gml:FeatureCollection xmlns:gml="http://www.opengis.net/gml/3.2" xmlns:app="http://app/">'
+    "<gml:featureMember><app:S>{}</app:S></gml:featureMember></gml:FeatureCollection>"
+)
+
+
+@pytest.mark.parametrize(
+    "elements,stripped,kept",
+    [
+        (
+            "<app:use>shop</app:use><app:use>flat</app:use>",
+            {"use": ["shop", "flat"]},
+            {"app:use": ["shop", "flat"]},
+        ),
+        # Equal values are kept too, and the elements do not have to be next to each other.
+        (
+            "<app:a>1</app:a><app:b>2</app:b><app:a>1</app:a><app:a>3</app:a>",
+            {"a": ["1", "1", "3"], "b": "2"},
+            {"app:a": ["1", "1", "3"], "app:b": "2"},
+        ),
+        # Names that differ only in their namespace are one property, unless the prefix is kept.
+        (
+            "<gml:name>G</gml:name><app:name>A</app:name>",
+            {"name": ["G", "A"]},
+            {"gml:name": "G", "app:name": "A"},
+        ),
+        # An empty element has a place in the list, also as the last one, which replaced the value before.
+        (
+            "<app:a/><app:a>1</app:a><app:a> </app:a><app:b>2</app:b><app:b/>",
+            {"a": [None, "1", ""], "b": ["2", None]},
+            {"app:a": [None, "1", ""], "app:b": ["2", None]},
+        ),
+        # Each nested value has the form of a single one.
+        (
+            "<app:w><app:z>1</app:z></app:w><app:w>t</app:w><app:w><app:z>2</app:z><app:z>3</app:z></app:w>",
+            {"w": [{"w": {"z": "1"}}, "t", {"w": {"z": ["2", "3"]}}]},
+            {"app:w": [{"app:w": {"app:z": "1"}}, "t", {"app:w": {"app:z": ["2", "3"]}}]},
+        ),
+        ("<app:a>1</app:a><app:b>2</app:b>", {"a": "1", "b": "2"}, {"app:a": "1", "app:b": "2"}),
+    ],
+)
+def test_gml_repeated_properties_are_joined(tmp_path, elements, stripped, kept):
+    text = REPEATED_GML.format(elements)
+    for options, expected in (({}, stripped), ({"prefix_strip": True}, stripped), ({"prefix_strip": False}, kept)):
+        (row,) = _read_gml(tmp_path, text, **options)
+        assert row["properties"] == expected
+
+
+def test_gml_repeated_properties_are_the_same_as_in_xml(tmp_path):
+    from iterable.datatypes.xml import XMLIterable
+
+    path = tmp_path / "data.xml"
+    path.write_text(
+        REPEATED_GML.format("<gml:name>G</gml:name><app:name>A</app:name><app:use>shop</app:use><app:use/>"),
+        encoding="utf-8",
+    )
+    for prefix_strip in (True, False):
+        with XMLIterable(str(path), tagname="S", prefix_strip=prefix_strip) as source:
+            (expected,) = source
+        (row,) = _read_gml(tmp_path, path.read_text(encoding="utf-8"), prefix_strip=prefix_strip)
+        assert row["properties"] == expected
+
+
+def test_gml_repeated_property_does_not_get_into_other_features(tmp_path):
+    member = "</app:S></gml:featureMember><gml:featureMember><app:S>"
+    text = REPEATED_GML.format(f"<app:use>shop</app:use><app:use>flat</app:use>{member}<app:use>x</app:use>")
+    assert [row["properties"] for row in _read_gml(tmp_path, text)] == [{"use": ["shop", "flat"]}, {"use": "x"}]

@@ -20,8 +20,35 @@ The GML implementation:
 - Extracts feature properties
 - Reads a property with nested elements as a nested dictionary, with its text, if any, in `#text`. The indentation
   of the file has no effect
+- Joins properties with the same name in one feature into a list. See [Repeated properties](#repeated-properties)
 - Converts to GeoJSON-like feature format
 - Uses `lxml` library for XML parsing
+
+#### Repeated properties
+
+```xml
+<app:Shop>
+  <gml:name>G</gml:name>
+  <app:name>A</app:name>
+  <app:use>shop</app:use>
+  <app:use>flat</app:use>
+  <app:floor>1</app:floor>
+</app:Shop>
+```
+
+has these properties:
+
+```python
+{'name': ['G', 'A'], 'use': ['shop', 'flat'], 'floor': '1'}
+```
+
+- The values are in the order of the document. An empty element is `None` in the list. The [XML](xml.md) reader
+  gives the same lists.
+- A property that occurs once is a single value, not a list. So the same property can be a list in one feature and
+  a single value in another. Parquet has one type for each column: `convert()` raises `WriteError` for such a file,
+  unless `is_flatten=True` writes the properties as text.
+- `gml:name` and `app:name` are the same property with the default `prefix_strip=True`. With `False` they are two.
+- Versions up to 1.3.0 kept only the last value, without an error.
 
 ### Writing
 
@@ -30,7 +57,8 @@ Writing support:
 - Converts GeoJSON-like features to GML
 - Supports Point, LineString, Polygon geometries
 - Uses GML 3.2 namespace
-- Writes properties as feature attributes
+- Writes properties as feature attributes. A list or a nested dictionary is written as one text, such as
+  `['shop', 'flat']`, not as elements
 - Takes the other columns of a flat row with a `geometry` as its properties
 - Raises `WriteError` for other geometry types, and for a record with neither `geometry` nor `properties`
 
@@ -72,8 +100,8 @@ with open_iterable('output.gml', mode='w') as dest:
 
 - `prefix_strip` (bool): Strip XML namespace prefixes from the names of properties (default: `True`).
   Application schemas often have elements that differ only in their namespace, such as `gml:name` and
-  `app:name`. With `True` both are the property `name`, and the last one in the feature replaces the other.
-  With `False` both are kept, as `gml:name` and `app:name`. Nested elements and their attributes keep their
+  `app:name`. With `True` both are the property `name`, and their values are joined into a list.
+  With `False` they are the two properties `gml:name` and `app:name`. Nested elements and their attributes keep their
   prefix too: `@xlink:href`. The prefix is the one in the document; see [XML](xml.md#namespace-prefixes).
   Writing such names to GML is not supported and raises `ValueError`.
 - `feature_member` (str) or `tagname` (str): Name of the feature member element, with or without a

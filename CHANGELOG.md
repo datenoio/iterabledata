@@ -108,8 +108,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The default, `prefix_strip=True`, gives the same records as before. Code that sets `False` gets other
     names now.
 - **`prefix_strip=False` keeps the namespace prefixes in the property names of GML**, as documented. It had
-  no effect. A feature with both `gml:name` and `app:name` has both properties now; the last one replaced the
-  other, and still does with the default, `prefix_strip=True`. Such names cannot be written back to GML.
+  no effect. A feature with both `gml:name` and `app:name` has these two properties; with the default,
+  `prefix_strip=True`, it has one property `name` with both values. Such names cannot be written back to GML.
+- **GML features keep all values of a repeated property.** Only the last one was kept, without an error. They are
+  joined into a list now, as in XML. **This changes the default output for affected files:**
+  - `<use>shop</use><use>flat</use>` gives `{"use": ["shop", "flat"]}` instead of `{"use": "flat"}`.
+  - `<gml:name>G</gml:name><app:name>A</app:name>` gives `{"name": ["G", "A"]}` instead of `{"name": "A"}`. Use
+    `prefix_strip=False` to get two properties with single values.
+  - A property that occurs once in a feature is still a single value, so a file can have both forms. Converting
+    such a file to Parquet raises `WriteError`, as it does for XML; `is_flatten=True` writes the properties as
+    text. The GML writer writes a list as one text, `['shop', 'flat']`.
 - The KML documentation no longer lists `prefix_strip`. It never had an effect, because the names of KML
   elements do not get into the features. The argument is still accepted.
 - Reading an `.xml` file without `tagname` says that the parameter is required and how to pass it. The
