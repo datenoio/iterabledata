@@ -120,6 +120,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     text. The GML writer writes a list as one text, `['shop', 'flat']`.
 - The KML documentation no longer lists `prefix_strip`. It never had an effect, because the names of KML
   elements do not get into the features. The argument is still accepted.
+- **RDF/XML output is valid for records read with `parse_as_triples=False`.** An attribute such as `@about` was
+  written as an element `<@about>`, which no XML parser accepts. Nested elements, lists and missing values were
+  written as the text of the Python value, such as `{'@lang': 'en', '#text': 'T'}` or `None`. None of this gave
+  an error.
+  - They are attributes, nested, repeated and empty elements now, as in XML output. An empty list writes nothing.
+  - `@about`, `@resource` and the other attributes that RDF/XML defines get the prefix `rdf:`, and `@lang` gets
+    `xml:`.
+  - With `parse_as_triples=False`, `subject` is written. It was left out, so `dc:subject` was lost.
 - Reading an `.xml` file without `tagname` says that the parameter is required and how to pass it. The
   message was `'XMLIterable' object has no attribute 'tagname'`, and `on_error="skip"` gave no records.
 - **PostgreSQL ingestion works with psycopg 3.** `ingest.to_db(dbtype="postgresql")` always failed with

@@ -73,6 +73,36 @@ def parse_rdf_description(elem, prefix_strip=True):
     return result
 
 
+# Attributes that RDF/XML defines. Records read with ``prefix_strip=True`` have them without the prefix,
+# which RDF parsers do not accept for all of them.
+_ATTRIBUTE_NAMES = {
+    **{name: f"rdf:{name}" for name in ("ID", "about", "datatype", "nodeID", "parseType", "resource", "type")},
+    "lang": "xml:lang",
+}
+
+
+def _add_content(elem, value):
+    """Add a value to an ElementTree element, following the conventions of ``etree_to_dict()``.
+
+    In a dict, ``@name`` keys are attributes, ``#text`` is the text, and the other keys are child
+    elements, repeated for each item of a list. ``None`` adds nothing.
+    """
+    import xml.etree.ElementTree as ET
+
+    if not isinstance(value, dict):
+        if value is not None:
+            elem.text = str(value)
+        return
+    for key, item in value.items():
+        if key == "#text":
+            _add_content(elem, item)
+        elif not key.startswith("@"):
+            for child_value in item if isinstance(item, (list, tuple)) else [item]:
+                _add_content(ET.SubElement(elem, key), child_value)
+        elif item is not None:
+            elem.set(_ATTRIBUTE_NAMES.get(key[1:], key[1:]), str(item))
+
+
 class RDFXMLIterable(BaseFileIterable):
     """
     RDF/XML format reader/writer.
@@ -206,10 +236,9 @@ class RDFXMLIterable(BaseFileIterable):
         else:
             # Write as regular XML
             desc = ET.Element("rdf:Description")
-            for key, value in record.items():
-                if key not in ["subject", "subject_type", "triples"]:
-                    child = ET.SubElement(desc, key)
-                    child.text = str(value)
+            # Without triples, ``subject`` is a property like any other, such as ``dc:subject``.
+            skipped = ("subject", "subject_type") if self.parse_as_triples else ()
+            _add_content(desc, {key: value for key, value in record.items() if key not in skipped})
 
         # An XML document has one root, so all records go into one rdf:RDF element.
         if not self._root_open:

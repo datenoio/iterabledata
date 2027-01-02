@@ -28,6 +28,7 @@ The RDF/XML implementation:
 Writing support:
 - Writes RDF `Description` elements (simplified RDF/XML) in one `rdf:RDF` root, completed when the file is closed
 - Triple-oriented records use `subject` plus a `triples` list
+- Other records, such as those read with `parse_as_triples=False`, are written like [XML](xml.md#writing): `@name` keys become attributes, `#text` the text, lists repeated elements, and dictionaries nested elements. Attributes that RDF/XML defines get their prefix: `@about` is written as `rdf:about`, `@lang` as `xml:lang`. Other prefixes, as in `dc:title`, need a declaration in the record: `'@xmlns:dc': 'http://purl.org/dc/elements/1.1/'`
 
 ### Key Features
 
