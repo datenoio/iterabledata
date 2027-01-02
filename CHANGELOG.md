@@ -18,6 +18,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     values raise `FormatParseError`.
   - Predicates on partition columns skip the files that cannot match.
   - Datasets are local and read-only.
+- **SDMX data files** from statistical offices and central banks, read-only and experimental: `sdmx-ml` (XML
+  of SDMX 2.1, 3.0 and 3.1, needs the `xml` extra) and `sdmx-json` (versions 1.0 and 2.x). Each observation is
+  one flat record with its dimensions, `TIME_PERIOD`, `OBS_VALUE` and the attributes of all levels.
+  - Names `*.sdmx.xml` and `*.sdmx.json` select the formats. An `.xml` file is recognized by its content;
+    for other `.json` files use `format="sdmx-json"`.
+  - Truncated files, error messages of the service and data marked for deletion raise `FormatParseError`.
+    The option `include_action` returns deleted data with the column `ACTION`.
 
 ### Changed
 
@@ -32,7 +39,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `IsADirectoryError`.
 - The `db-ingest` extra includes `clickhouse-connect` and `pyodbc`, so it has the drivers for all databases
   that `ingest.to_db()` supports. SQL Server also needs a system ODBC driver and, on macOS and Linux,
-  the unixODBC library.
+  the unixODBC library. The ingestion documentation named the `db` extra, which has the drivers for reading.
+- An `.xml` file with an SDMX data message opens with the SDMX reader if neither `tagname` nor `format` is
+  given. Reading it failed before, but `list_tables()` returned its tags; use `format="xml"` for that.
+  `detect_file_type()` with the content of such a file also returns the SDMX reader.
+- Files named `*.sdmx.json` open with the SDMX reader instead of the JSON reader, and `bulk_convert()`
+  removes `.sdmx.json` and `.sdmx.xml` whole from the output name.
 
 ### Fixed
 
@@ -82,6 +94,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as CSV.
 - `engine="duckdb"` reads the file `part[1].csv` when it exists. It was treated as a pattern, and the rows of
   `part1.csv` were returned without an error.
+- **PostgreSQL ingestion works with psycopg 3.** `ingest.to_db(dbtype="postgresql")` always failed with
+  `psycopg is required for PostgreSQL ingestion`, also with `psycopg[binary]` installed, because of an import
+  of `psycopg.pool`, which does not exist. After that, every insert failed on a method that psycopg 3
+  connections do not have.
+  - An upsert of rows with only key columns leaves existing rows as they are. It was a syntax error.
+  - Column and table names can have `%` in them.
+  - The connection is closed when the ingestion fails.
 - **ZIP XML: files without records no longer end the reading.** When a file in the archive, other than the
   first one, had no element with the name in `tagname`, the records of all files after it were lost without
   an error. Other subclasses of `ZIPSourceWrapper` were affected too.
@@ -100,17 +119,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - ZIP XML: files that are not XML, such as `readme.txt`, are passed over. Files with the extension `.xml` are
   always read, and files with other names if their content starts with `<`. `list_tables()` gives the same
   files; it left out XML files with other names.
-- **PostgreSQL ingestion works with psycopg 3.** `ingest.to_db(dbtype="postgresql")` always failed with
-  `psycopg is required for PostgreSQL ingestion`, also with `psycopg[binary]` installed, because of an import
-  of `psycopg.pool`, which does not exist. After that, every insert failed on a method that psycopg 3
-  connections do not have.
-  - An upsert of rows with only key columns leaves existing rows as they are. It was a syntax error.
-  - Column and table names can have `%` in them.
-  - The connection is closed when the ingestion fails.
-
-### Documentation
-
-- Database ingestion needs the `db-ingest` extra, not `db`.
 
 ## [1.3.0] - 2027-01-01
 
