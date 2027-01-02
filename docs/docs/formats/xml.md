@@ -29,7 +29,7 @@ The XML implementation streams one `<tagname>` element per record under a root e
 ### Key Features
 
 - **Tag-based extraction**: Extracts records matching a specific XML tag
-- **Namespace handling**: Can strip XML namespace prefixes
+- **Namespace handling**: Strips XML namespace prefixes or keeps them
 - **Attribute support**: XML attributes are included in records (prefixed with `@`)
 - **Text content**: Element text is included (key: `#text`)
 - **Iterative parsing**: Processes large files efficiently
@@ -102,7 +102,7 @@ for tag_name in all_tags:
 | Parameter | Type | Default | Required | Description |
 |-----------|------|---------|----------|-------------|
 | `tagname` | str | None | **Yes** | XML tag name to extract records from. All elements matching this tag will be converted to records. |
-| `prefix_strip` | bool | `True` | No | Strip XML namespace prefixes from element and attribute names. Set to `False` to preserve namespace prefixes. |
+| `prefix_strip` | bool | `True` | No | Strip XML namespace prefixes from element and attribute names. Set to `False` to preserve them: `dc:title` instead of `title`. See [Namespace Prefixes](#namespace-prefixes). |
 
 ## XML Structure
 
@@ -124,6 +124,29 @@ Becomes:
     '@category': 'fiction'
 }
 ```
+
+### Namespace Prefixes
+
+```xml
+<item xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:x="http://example.org/x">
+    <dc:title xml:lang="en">Example</dc:title>
+    <x:title>Other</x:title>
+</item>
+```
+
+With `prefix_strip=True`, the default, elements that differ only in their namespace get the same name and are joined into a list:
+```python
+{'title': [{'@lang': 'en', '#text': 'Example'}, 'Other']}
+```
+
+With `prefix_strip=False`, elements and attributes at every level keep the names that the document has:
+```python
+{'dc:title': {'@xml:lang': 'en', '#text': 'Example'}, 'x:title': 'Other'}
+```
+
+- The prefix is the one in the document. Another document can use another prefix for the same namespace. Names in a default namespace (`xmlns="..."`) have no prefix.
+- `tagname` is always the name without the prefix: `item`, also for `<x:item>`.
+- Records do not contain the namespace declarations. To write records with prefixes as a document that other XML parsers accept, add the declarations to each record: `{'@xmlns:dc': 'http://purl.org/dc/elements/1.1/', 'dc:title': 'Example'}`.
 
 ### Comments and Entities
 
