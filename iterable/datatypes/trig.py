@@ -5,11 +5,11 @@ from __future__ import annotations
 import typing
 
 try:
-    from rdflib import ConjunctiveGraph
+    from rdflib import Dataset, Graph
+    from rdflib.graph import DATASET_DEFAULT_GRAPH_ID
 
     HAS_RDFLIB = True
 except ImportError:
-    ConjunctiveGraph = None  # type: ignore[misc, assignment]
     HAS_RDFLIB = False
 
 from ..base import BaseCodec, BaseFileIterable
@@ -18,7 +18,10 @@ from ._shared import rdf_term_to_str
 
 
 class TriGIterable(BaseFileIterable):
-    """TriG RDF format: yields one record per quad (subject, predicate, object, graph)."""
+    """TriG RDF format: yields one record per quad (subject, predicate, object, graph).
+
+    ``graph`` is the URI or the blank-node identifier of the graph, and ``None`` for the default graph.
+    """
 
     datamode = "text"
 
@@ -45,26 +48,31 @@ class TriGIterable(BaseFileIterable):
         super().reset()
         self.pos = 0
         if self.mode == "r":
-            self.graph = ConjunctiveGraph()
+            self.graph = Dataset()
+            # Parse into a graph with a known identifier: Dataset.parse() and ConjunctiveGraph.parse()
+            # of rdflib 6.0 give the default graph a new identifier for each file.
+            default_graph = Graph(store=self.graph.store, identifier=DATASET_DEFAULT_GRAPH_ID)
             if self.fobj is not None:
                 content = self.fobj.read()
-                self.graph.parse(data=content, format="trig")
+                default_graph.parse(data=content, format="trig")
             elif self.filename is not None:
-                self.graph.parse(self.filename, format="trig")
+                default_graph.parse(self.filename, format="trig")
             quads = []
-            for quad in self.graph.quads():
-                s, p, o, g = quad
-                quads.append(
-                    {
-                        "subject": rdf_term_to_str(s),
-                        "predicate": rdf_term_to_str(p),
-                        "object": rdf_term_to_str(o),
-                        "graph": rdf_term_to_str(g),
-                    }
-                )
+            for graph in self.graph.store.contexts():
+                is_default = graph.identifier == DATASET_DEFAULT_GRAPH_ID
+                name = None if is_default else rdf_term_to_str(graph.identifier)
+                for s, p, o in graph:
+                    quads.append(
+                        {
+                            "subject": rdf_term_to_str(s),
+                            "predicate": rdf_term_to_str(p),
+                            "object": rdf_term_to_str(o),
+                            "graph": name,
+                        }
+                    )
             self.iterator = iter(quads)
         else:
-            self.graph = ConjunctiveGraph()
+            self.graph = Dataset()
 
     @staticmethod
     def id() -> str:
