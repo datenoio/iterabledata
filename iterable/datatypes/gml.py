@@ -8,7 +8,7 @@ import lxml.etree as etree
 from ..base import BaseCodec, BaseFileIterable
 from ..helpers.geo import feature_parts
 from ..helpers.xmlsec import parse_for_reader
-from ..helpers.xmltext import child_elements, element_text
+from ..helpers.xmltext import child_elements, element_text, prefixed_name
 from ..types import Row
 from .xml import etree_to_dict
 
@@ -86,20 +86,25 @@ _GML_GEOMETRY_TAGS = [
 _GML_NON_PROPERTY_TAGS = _GML_GEOMETRY_TAGS + ["geometry", "geometryProperty", "boundedBy", "location"]
 
 
-def _extract_feature_properties(elem):
-    """Extract non-geometry child elements as GeoJSON feature properties."""
+def _extract_feature_properties(elem, prefix_strip=True):
+    """Extract non-geometry child elements as GeoJSON feature properties.
+
+    With ``prefix_strip=False`` the names at every level keep their namespace prefix, ``prefix:name``.
+    """
     properties = {}
     for child in child_elements(elem):
         child_tag = child.tag.rsplit("}", 1)[-1]
         # Skip geometry elements
         if child_tag in _GML_NON_PROPERTY_TAGS:
             continue
+        if not prefix_strip:
+            child_tag = prefixed_name(child)
         text = element_text(child)
         if text:
             properties[child_tag] = text.strip()
         elif child_elements(child):
             # Nested structure
-            properties[child_tag] = etree_to_dict(child)
+            properties[child_tag] = etree_to_dict(child, prefix_strip)
         else:
             properties[child_tag] = None
     return properties
@@ -172,9 +177,9 @@ def _build_geojson_geometry(geom_elem, geom_tag, coords, ns):
     return None
 
 
-def gml_to_geojson(elem, ns):
+def gml_to_geojson(elem, ns, prefix_strip=True):
     """Convert GML feature to GeoJSON-like feature"""
-    feature = {"type": "Feature", "properties": _extract_feature_properties(elem), "geometry": None}
+    feature = {"type": "Feature", "properties": _extract_feature_properties(elem, prefix_strip), "geometry": None}
 
     # Extract geometry
     geom_elem = _find_geometry_element(elem, ns)
@@ -259,7 +264,8 @@ class GMLIterable(BaseFileIterable):
         if options is None:
             options = {}
         super().__init__(filename, stream, codec=codec, mode=mode, binary=True, encoding="utf8", options=options)
-        self.prefix_strip = prefix_strip
+        # Standard factory path (open_iterable) passes prefix_strip via options
+        self.prefix_strip = options.get("prefix_strip", prefix_strip)
         # ``tagname`` (the option XML-like formats share) or ``feature_member`` names the
         # member element; the defaults in MEMBER_NAMES are tried after it.
         self.feature_member = feature_member or options.get("feature_member") or "featureMember"
@@ -280,7 +286,7 @@ class GMLIterable(BaseFileIterable):
             for feature_elem in self._feature_elements(root) if root is not None else []:
                 if feature_elem in incomplete:
                     continue
-                feature = gml_to_geojson(feature_elem, ns)
+                feature = gml_to_geojson(feature_elem, ns, self.prefix_strip)
                 if feature["geometry"] is not None or feature["properties"]:
                     self.features.append(feature)
             self.iterator = iter(self.features)
