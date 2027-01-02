@@ -5,6 +5,8 @@ Elasticsearch ingestor.
 from __future__ import annotations
 
 import collections.abc
+import hashlib
+import json
 import time
 from collections.abc import Callable
 from typing import Any
@@ -16,6 +18,27 @@ except ImportError:
 
 from ..types import Row
 from .core import IngestionResult
+
+MAX_ID_BYTES = 512  # Elasticsearch rejects longer document IDs
+
+
+def _document_id(row: Row, key_fields: list[str]) -> str | None:
+    """Return the document ID for the key of the row, or None if a key field is missing or None."""
+    values = [row.get(field) for field in key_fields]
+    if not values or any(value is None for value in values):
+        return None
+    if len(values) == 1:
+        return str(values[0])
+
+    # JSON keeps the values apart, unlike a separator, which the values can contain. Types that JSON does not have
+    # are written with their name, so that Decimal("1.5") differs from "1.5".
+    doc_id = json.dumps(
+        values, ensure_ascii=False, separators=(",", ":"), default=lambda value: {type(value).__name__: str(value)}
+    )
+    encoded = doc_id.encode("utf-8", "surrogatepass")
+    if len(encoded) > MAX_ID_BYTES:
+        return f"sha256:{hashlib.sha256(encoded).hexdigest()}"
+    return doc_id
 
 
 def ingest(
@@ -36,7 +59,8 @@ def ingest(
         db_url: Elasticsearch connection URL
         table: Index name
         mode: Ingestion mode - "insert" or "upsert"
-        upsert_key: Field name to use as document ID (default: "_id" or first field)
+        upsert_key: Field name(s) to build the document ID from in upsert mode. A row in which one of them is
+            missing or None is indexed without an ID, so it becomes a new document
         batch: Batch size for bulk operations
         create_table: Whether to create index if it doesn't exist
         progress: Optional progress callback
@@ -66,16 +90,14 @@ def ingest(
         # Prepare batch
         batch_actions: list[dict[str, Any]] = []
         rows_processed = 0
-        doc_id_field = upsert_key if isinstance(upsert_key, str) else (upsert_key[0] if upsert_key else None)
+        key_fields = [upsert_key] if isinstance(upsert_key, str) else list(upsert_key or [])
 
         for row in iterable:
-            action: dict[str, Any] = {"_index": table, "_source": row}
+            action: dict[str, Any] = {"_index": table, "_op_type": "index", "_source": row}
 
-            if mode == "upsert" and doc_id_field and doc_id_field in row:
-                action["_id"] = str(row[doc_id_field])
-                action["_op_type"] = "index"  # Index with ID = upsert
-            else:
-                action["_op_type"] = "index"
+            doc_id = _document_id(row, key_fields) if mode == "upsert" else None
+            if doc_id is not None:
+                action["_id"] = doc_id  # Index with ID = upsert
 
             batch_actions.append(action)
             rows_processed += 1

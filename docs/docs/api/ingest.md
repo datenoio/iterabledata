@@ -245,7 +245,15 @@ result = ingest.to_db(
 
 - Requires `elasticsearch>=8.0` package
 - Index-based storage
-- Upsert uses document ID matching
+- Upsert uses document ID matching. `rows_inserted` counts all rows of an upsert, also those that replace a document
+- In upsert mode, a row is stored as a new document if a field of `upsert_key` is missing or `None`. SQL databases do
+  the same with NULL in a unique key. If you ingest such a row again, it is stored again
+- With one key field, the document ID is the text of its value: `1` and `"1"` are the same document
+- With several key fields, the document ID is a JSON array of their values in the order of `upsert_key`, such as
+  `[1,"2024-01-02"]`. Here `1` and `"1"` are different documents. So read the data with the same types each time: CSV
+  files can give `"1"` where JSON files give `1`
+- Elasticsearch limits document IDs to 512 bytes. If the JSON array is longer, the document ID is `sha256:` and the
+  SHA-256 hash of the array
 - Connection URL: Elasticsearch server URL
 
 ### ClickHouse
