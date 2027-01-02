@@ -41,7 +41,7 @@ x86-64, so reads use zlib unless `backend="isal"` is set. Output is always a sta
 | ZIP | `.zip` | (stdlib) | Reads [one file of the archive](#archives-with-several-files). Writes an archive with one file, named without `.zip` |
 | LZ4 | `.lz4` | `[compression]` | |
 | Brotli | `.br` | `[compression]` | |
-| Zstandard | `.zst`, `.zstd` | `[compression]` | DuckDB engine supports zstd. Formats that read from the end of the file (Parquet, ORC, Arrow, Avro) decompress it several times, as with gzip |
+| Zstandard | `.zst`, `.zstd` | `[compression]` | DuckDB engine supports zstd. Formats that read from the end of the file (Parquet, ORC, Arrow, Avro) decompress it several times, as with gzip. A truncated file raises `EOFError`, also as with gzip |
 | Snappy | `.snappy`, `.sz` | `[compression]` | Fixed compression level. Framed streams are bounded; legacy raw blobs buffer the whole input |
 | LZO | `.lzo`, `.lzop` | `[compression]` | Writes `ILZO1` block framing (not the `lzop` container). Legacy raw LZO remains readable with full buffering |
 | 7-Zip | `.7z` | `[compression]` (`py7zr` 1.0 or later) | Reads [one file of the archive](#archives-with-several-files), unpacked to a temporary file first. Read only: writing raises `WriteNotSupportedError` |

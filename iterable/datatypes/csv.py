@@ -608,7 +608,10 @@ class CSVIterable(BaseFileIterable):
                 raise
             except Exception as e:
                 self._report_parse_error(e)
-                # The error was handled (skip/warn); continue with the next record.
+                # The error was handled (skip/warn); continue with the next record. A truncated
+                # compressed file has none: it raises the same error on every read.
+                if isinstance(e, EOFError):
+                    raise StopIteration from e
                 continue
             self._current_line_number = self.reader.line_num
             if skip_empty and len(row) == 0:
