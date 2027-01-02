@@ -8,6 +8,7 @@ import zipfile
 from typing import Any
 
 from ..base import BaseFileIterable
+from ..exceptions import FormatParseError
 from ..types import Row
 
 try:
@@ -15,8 +16,7 @@ try:
 except ImportError as e:
     raise ImportError("KMZ support requires lxml. Install with: pip install iterabledata[xml]") from e
 
-from ..helpers.xmlsec import safe_parse
-from .kml import kml_to_geojson
+from .kml import read_placemarks
 
 
 def _find_kml_in_zip(zf: zipfile.ZipFile) -> str:
@@ -96,25 +96,11 @@ class KMZIterable(BaseFileIterable):
                     kml_bytes = kml_file.read()
         except zipfile.BadZipFile as e:
             src = self.filename or "stream"
-            raise ValueError(f"Invalid KMZ file (not a valid ZIP): {src}") from e
+            raise FormatParseError(
+                format_id="kmz", message=f"Invalid KMZ file (not a valid ZIP): {src}", filename=self.filename
+            ) from e
 
-        if not kml_bytes:
-            self.iterator = iter(self.features)
-            return
-
-        buf = io.BytesIO(kml_bytes)
-        tree = safe_parse(buf)
-        root = tree.getroot()
-        ns = {"kml": "http://www.opengis.net/kml/2.2"}
-        placemarks = root.findall(".//kml:Placemark", ns)
-        if not placemarks:
-            placemarks = root.findall(".//Placemark")
-
-        for placemark in placemarks:
-            feature = kml_to_geojson(placemark)
-            if feature.get("geometry") is not None:
-                self.features.append(feature)
-
+        self.features = read_placemarks(self, io.BytesIO(kml_bytes))
         self.iterator = iter(self.features)
 
     @staticmethod

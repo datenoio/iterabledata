@@ -7,7 +7,8 @@ from xml.sax.saxutils import escape, quoteattr
 
 from ..base import BaseCodec, BaseFileIterable
 from ..exceptions import FormatParseError
-from ..helpers.xmlsec import safe_iterparse
+from ..helpers.xmlsec import XMLBreakError, safe_iterparse
+from ..helpers.xmltext import child_elements, element_text
 
 PREFIX_STRIP = False
 PREFIX = ""
@@ -49,7 +50,8 @@ def etree_to_dict(t, prefix_strip=True):
     """Converts tree of XML elements from lxml to python dictionary"""
     tag = t.tag if not prefix_strip else t.tag.rsplit("}", 1)[-1]
     d = {tag: {} if t.attrib else None}
-    children = list(t)
+    # Most elements have no child nodes, and then the text is ``t.text``.
+    children = child_elements(t) if len(t) else []
     if children:
         dd = defaultdict(list)
         for dc in map(etree_to_dict, children):
@@ -61,8 +63,9 @@ def etree_to_dict(t, prefix_strip=True):
         d = {tag: {k: v[0] if len(v) == 1 else v for k, v in dd.items()}}
     if t.attrib:
         d[tag].update(("@" + k.rsplit("}", 1)[-1], v) for k, v in t.attrib.items())
-    if t.text:
-        text = t.text.strip()
+    text = element_text(t) if len(t) else t.text
+    if text:
+        text = text.strip()
         if children or t.attrib:
             tag = tag.rsplit("}", 1)[-1]
             if text:
@@ -72,8 +75,24 @@ def etree_to_dict(t, prefix_strip=True):
     return d
 
 
+def _tag_names(fobj: Any) -> set[str]:
+    """Names of all elements in a document without namespaces.
+
+    A document that breaks off gives the names up to there; reading its records reports it.
+    """
+    names = set()
+    try:
+        for _event, elem in safe_iterparse(fobj, events=("start",)):
+            if elem.tag:
+                names.add(elem.tag.rsplit("}", 1)[-1])
+    except XMLBreakError:
+        pass
+    return names
+
+
 class XMLIterable(BaseFileIterable):
     datamode = "binary"
+    tagname: str | None = None
 
     def __init__(
         self,
@@ -146,13 +165,7 @@ class XMLIterable(BaseFileIterable):
                 try:
                     current_pos = self.fobj.tell()
                     self.fobj.seek(0)
-                    # Parse to get tag names
-                    tag_names = set()
-                    for _event, elem in safe_iterparse(self.fobj, events=("start",)):
-                        if elem.tag:
-                            # Strip namespace if prefix_strip is True
-                            shorttag = elem.tag.rsplit("}", 1)[-1]
-                            tag_names.add(shorttag)
+                    tag_names = _tag_names(self.fobj)
                     self.fobj.seek(current_pos)
                     return sorted(list(tag_names))
                 except (AttributeError, OSError):
@@ -160,14 +173,9 @@ class XMLIterable(BaseFileIterable):
             return None
 
         # Parse file to get unique tag names
-        tag_names = set()
         try:
             with open(target_filename, "rb") as f:
-                for _event, elem in safe_iterparse(f, events=("start",)):
-                    if elem.tag:
-                        # Strip namespace if prefix_strip is True (default behavior)
-                        shorttag = elem.tag.rsplit("}", 1)[-1]
-                        tag_names.add(shorttag)
+                tag_names = _tag_names(f)
         except Exception:
             return None
 
@@ -228,6 +236,14 @@ class XMLIterable(BaseFileIterable):
 
     def read(self, skip_empty: bool = True) -> dict:
         """Read single XML record"""
+        if not self.tagname:
+            # Not subject to ``on_error``: no record can be read without it.
+            raise FormatParseError(
+                format_id="xml",
+                message="tagname parameter is required: the name of the element that holds one record. Use "
+                "open_iterable(filename, iterableargs={'tagname': 'item'}); list_tables() gives the names in the file",
+                filename=self.filename,
+            )
         row = None
         while not row:
             try:

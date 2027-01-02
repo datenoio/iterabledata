@@ -33,6 +33,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Truncated XML-based files raise `FormatParseError`.** A file that breaks off, for example after an
+  interrupted download, gave the records before the break and no error; for some of them the last record
+  was incomplete. This applies to XML, ZIP XML, IATI, RDF/XML, GML, KML, KMZ and GPX.
+  - `on_error="skip"` or `"warn"` gives the complete records before the break, without the incomplete one.
+  - Complete files with small mistakes, such as a control character or text after the root element, are read
+    as before.
+  - XML, ZIP XML, IATI and RDF/XML: an unescaped `<` in a text raises too. The parser ignores everything
+    after it, so the rest of the records was lost without an error.
+  - A file without any XML element, such as an error page saved as `.kml`, raises instead of giving no
+    records. So does a truncated compressed file in KML and GPX.
+  - IATI, RDF/XML and GML: an empty or truncated compressed file raises `FormatParseError` instead of
+    `XMLSyntaxError`, `EOFError` or `ReadError`. A KMZ file that is not a valid ZIP raises it instead of a
+    plain `ValueError`.
+- **XML-based files with a comment, a processing instruction or an unknown entity inside a record are read
+  completely.** XML, ZIP XML, IATI, RDF/XML and GML raised an error for most of them. KML and KMZ left out
+  text or the whole Placemark, GPX gave an empty text and no `ele`, and RDF/XML triples gave a blank node
+  instead of the text, all without an error.
+  - A comment or a processing instruction has no effect: `a<!-- c -->b` is read as `ab`.
+  - An entity that the document does not define, such as `&nbsp;`, stays in the text as it is written:
+    `a&nbsp;b`. So does one that the document type defines, because entities are not resolved. In
+    coordinates and GPX `ele`, the entities of HTML count as their characters.
+  - After an unknown entity the parser left out every `&amp;`, `&lt;` and `&gt;` in the rest of the file,
+    also in other records. They are read now.
+- **XML-based files with an unescaped `&` keep their text.** `AT & T` was read as `AT  T`, and after the first
+  such `&` the parser left out every `&amp;`, `&lt;` and `&gt;` in the rest of the file, also in other records,
+  without an error. This applies to XML, ZIP XML, IATI, RDF/XML, GML, KML, KMZ and GPX.
+  - Every `&` that does not start a reference is read as it is written. So is a reference to a character that
+    XML does not allow, such as `&#0;`.
+  - An unknown entity in an attribute is read as it is written too: `k="a&nbsp;b"` gave `ab`. Entities that the
+    document type defines, such as `&xsd;` in RDF/XML, are still resolved there.
+  - A truncated file whose last tag has the name of the root element, and that also has an unescaped `&`,
+    raises `FormatParseError`. It was taken for a complete one.
+  - Files in UTF-32, ISO-2022 and HZ encodings are read as before.
+- **XML-based files with another mistake keep `&amp;`, `&lt;` and `&gt;` in their texts.** After a control
+  character, a `--` inside a comment, a `]]>` in a text, a wrong end tag or any other mistake that the parser
+  passes over, it left out every later `&amp;`, `&lt;`, `&gt;`, `&quot;` and `&apos;` in a text, also in other
+  records, without an error: `x &amp; y` was read as `x  y`. This applies to XML, ZIP XML, IATI, RDF/XML, GML,
+  KML, KMZ and GPX.
+  - Files in UTF-32, ISO-2022 and HZ encodings are read as before.
+  - An entity that the document type defines, such as `&co;`, is still left out in a text after such a mistake.
+- Reading an `.xml` file without `tagname` says that the parameter is required and how to pass it. The
+  message was `'XMLIterable' object has no attribute 'tagname'`, and `on_error="skip"` gave no records.
 - `engine="duckdb"` uses an explicit `format`. A Parquet or JSON Lines file without an extension was parsed
   as CSV.
 - `engine="duckdb"` reads the file `part[1].csv` when it exists. It was treated as a pattern, and the rows of
