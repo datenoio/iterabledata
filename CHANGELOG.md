@@ -37,6 +37,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `UserWarning`.
 - Opening an existing directory as Parquet with `mode="w"` raises `WriteNotSupportedError` instead of
   `IsADirectoryError`.
+- The `db-ingest` extra includes `clickhouse-connect` and `pyodbc`, so it has the drivers for all databases
+  that `ingest.to_db()` supports. SQL Server also needs a system ODBC driver and, on macOS and Linux,
+  the unixODBC library. The ingestion documentation named the `db` extra, which has the drivers for reading.
 - An `.xml` file with an SDMX data message opens with the SDMX reader if neither `tagname` nor `format` is
   given. Reading it failed before, but `list_tables()` returned its tags; use `format="xml"` for that.
   `detect_file_type()` with the content of such a file also returns the SDMX reader.
@@ -119,12 +122,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The default, `prefix_strip=True`, gives the same records as before. Code that sets `False` gets other
     names now.
 - **`prefix_strip=False` keeps the namespace prefixes in the property names of GML**, as documented. It had
-  no effect. A feature with both `gml:name` and `app:name` has both properties now; the last one replaced the
-  other, and still does with the default, `prefix_strip=True`. Such names cannot be written back to GML.
+  no effect. A feature with both `gml:name` and `app:name` has these two properties; with the default,
+  `prefix_strip=True`, it has one property `name` with both values. Such names cannot be written back to GML.
+- **GML features keep all values of a repeated property.** Only the last one was kept, without an error. They are
+  joined into a list now, as in XML. **This changes the default output for affected files:**
+  - `<use>shop</use><use>flat</use>` gives `{"use": ["shop", "flat"]}` instead of `{"use": "flat"}`.
+  - `<gml:name>G</gml:name><app:name>A</app:name>` gives `{"name": ["G", "A"]}` instead of `{"name": "A"}`. Use
+    `prefix_strip=False` to get two properties with single values.
+  - A property that occurs once in a feature is still a single value, so a file can have both forms. Converting
+    such a file to Parquet raises `WriteError`, as it does for XML; `is_flatten=True` writes the properties as
+    text. The GML writer writes a list as one text, `['shop', 'flat']`.
 - The KML documentation no longer lists `prefix_strip`. It never had an effect, because the names of KML
   elements do not get into the features. The argument is still accepted.
 - Reading an `.xml` file without `tagname` says that the parameter is required and how to pass it. The
   message was `'XMLIterable' object has no attribute 'tagname'`, and `on_error="skip"` gave no records.
+- **PostgreSQL ingestion works with psycopg 3.** `ingest.to_db(dbtype="postgresql")` always failed with
+  `psycopg is required for PostgreSQL ingestion`, also with `psycopg[binary]` installed, because of an import
+  of `psycopg.pool`, which does not exist. After that, every insert failed on a method that psycopg 3
+  connections do not have.
+  - An upsert of rows with only key columns leaves existing rows as they are. It was a syntax error.
+  - Column and table names can have `%` in them.
+  - The connection is closed when the ingestion fails.
 - `engine="duckdb"` uses an explicit `format`. A Parquet or JSON Lines file without an extension was parsed
   as CSV.
 - `engine="duckdb"` reads the file `part[1].csv` when it exists. It was treated as a pattern, and the rows of
