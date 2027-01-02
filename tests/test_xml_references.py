@@ -1,4 +1,4 @@
-"""XML-based formats: an unescaped "&", an unknown entity in an attribute and any other mistake must not lose text."""
+"""XML-based formats: an unescaped "&" or "]]>", an unknown entity in an attribute or another mistake loses no text."""
 
 from __future__ import annotations
 
@@ -105,6 +105,15 @@ class TestReaders:
         if name != "gpx":
             assert "1 & 2" in rows[1]
 
+    def test_end_of_a_section_in_a_text(self, tmp_path, name):
+        """The parser left out the text before the "]]>" and one of the brackets."""
+        rows = _read(tmp_path, name, ["x ]]> y", "a <![CDATA[b]]> c ]]> d &amp; e"], ["1 ]]> 2", "3"])
+        assert len(rows) == 2
+        assert "x ]]> y" in rows[0]
+        assert "a b c ]]> d & e" in rows[1]
+        if name != "gpx":
+            assert "1 ]]> 2" in rows[0]
+
     def test_unknown_entity_in_an_attribute(self, tmp_path, name):
         rows = _read(tmp_path, name, ["1", "x &amp; y"], ["a&nbsp;b", "c&shy;d &gt; e"])
         assert "x & y" in rows[1]
@@ -127,6 +136,8 @@ def test_stream():
     data = b'<r><i k="a&nbsp;b"><n>AT & T</n></i><i><n>x &amp; y &lt; z</n></i></r>'
     rows = list(XMLIterable(stream=io.BytesIO(data), tagname="i"))
     assert rows == [{"@k": "a&nbsp;b", "n": "AT & T"}, {"n": "x & y < z"}]
+    rows = list(XMLIterable(stream=io.BytesIO(b"<r><i><a>x ]]> y</a></i></r>"), tagname="i"))
+    assert rows == [{"a": "x ]]> y"}]
 
 
 class ShortReads(io.BytesIO):
@@ -189,6 +200,15 @@ CASES = {
     "comment": ("", "a<!-- & &x; <r> ]]> > - & -->b & c", "ab & c"),
     "instruction": ("", "a<?p & &x; <r> -->?>b & c", "ab & c"),
     "section": ("", "<![CDATA[a & b &amp; &x; ]] ]> <!-- <?p]]> & <![CDATA[&]]>", "a & b &amp; &x; ]] ]> <!-- <?p & &"),
+    "end of a section": ("", "x ]]> y ]]>]]> z ]]]]> &amp; ]]>", "x ]]> y ]]>]]> z ]]]]> & ]]>"),
+    "almost an end of a section": ("", "a]>b]] >c]]d]&#93;>e]]&gt;f]]&#62;]", "a]>b]] >c]]d]]>e]]>f]]>]"),
+    "end of a section, after other parts": (
+        "",
+        "1]]><!-- ]]> -->2]]><?p ]]> ?>3]]><![CDATA[ ] ]] ]> ]]]>4]]><![CDATA[]]>]]>",
+        "1]]>2]]>3]]> ] ]] ]> ]4]]>]]>",
+    ),
+    "end of a section, long text": ("", "a" * 3000 + "\n]]>" + "b" * 3000, "a" * 3000 + "\n]]>" + "b" * 3000),
+    "end of a section, attribute": ("", "@k=]]> a ]]&gt; ' > ]]>", "]]> a ]]> ' > ]]>"),
     "attribute": ("", "@k=a & b&nbsp;c &amp; &#65;&#0;&имя;", "a & b&nbsp;c & A&#0;&имя;"),
     "attribute with other markup": ("", "@k=a > b ' c]]> &nbsp; --> & d", "a > b ' c]]> &nbsp; --> & d"),
     "attribute, defined": (DOCTYPE, "@k=&co;|&url;|&файл;|&x; & &amp;", "A ]> & 'B'|http://x/y#|Ф|&x; & &"),
@@ -245,6 +265,48 @@ class TestReferences:
         for cut in range(1, len(document)):
             (elem,) = read(Split(document, cut))
             assert (elem.get("k"), element_text(elem)) == ("A &nbsp; >", "A&&&&nbsp;"), document[:cut]
+
+    def test_every_position_of_a_read_near_an_end_of_a_section(self, read):
+        document = b"<r><i k='a]]>b'>1]]>2]]]>]<!-- ]]> ]] --><![CDATA[3]] ]>]]>]]><?p ]]>]?></i ><i>4]]>]]></i></r>"
+        for cut in range(1, len(document)):
+            first, last = read(Split(document, cut))
+            values = (first.get("k"), element_text(first), last.text)
+            assert values == ("a]]>b", "1]]>2]]]>]3]] ]>]]>", "4]]>]]>"), document[:cut]
+            assert [node.text for node in first] == [" ]]> ]] ", "]]>]"]
+
+    @pytest.mark.parametrize("offset", range(-4, 2))
+    def test_end_of_a_section_at_the_end_of_a_chunk(self, read, offset):
+        """lxml reads 32 KB at a time."""
+        text = "a" * (32768 - len("<r><i>") + offset) + "]]>b"
+        assert [elem.text for elem in read(io.BytesIO(f"<r><i>{text}</i></r>".encode()))] == [text]
+
+    def test_end_of_a_section_after_a_mistake(self, read):
+        """The parser leaves out ``&gt;`` after any fatal mistake, so the ">" must be escaped in another way."""
+        for mistake in MISTAKES:
+            elems = read(io.BytesIO(f"<r>{mistake}<i>a ]]> b</i>{mistake}<i>]]></i></r>".encode()))
+            assert [elem.text for elem in elems] == ["a ]]> b", "]]>"], mistake
+
+    def test_end_of_a_section_is_no_mistake(self, read):
+        """After a mistake the parser leaves out an entity of the document type in a text."""
+        (elem,) = read(io.BytesIO(b"<!DOCTYPE r [<!ENTITY co 'A'>]><r><i>a ]]> b &co;</i></r>"))
+        assert element_text(elem) == "a ]]> b &co;"
+
+    def test_end_of_a_section_in_a_damaged_tag(self, read):
+        """The ">" still ends the tag."""
+        (elem,) = read(io.BytesIO(b"<r><b k='1' ]]><i>it's</i></r>"))
+        assert elem.text == "it's"
+
+    @pytest.mark.parametrize("encoding, letter", [("shift_jis", b"\x83]"), ("gbk", b"\x83]"), ("big5", b"\xa4]")])
+    def test_letter_with_the_byte_of_a_bracket(self, read, encoding, letter):
+        """A "]>" after such a letter does not end the CDATA section."""
+        letter = letter.decode(encoding)
+        text = f"{letter}]> & {letter * 3}]> ]] {letter}"
+        document = f'<?xml version="1.0" encoding="{encoding}"?><r><i><![CDATA[{text}]]>{letter}]> x ]]> y</i></r>'
+        data = document.encode(encoding)
+        assert b"]]> &" in data
+        _skip_if_unreadable(data.replace(b" x ]]> y", b""))
+        for source in (io.BytesIO, ShortReads, ThreeBytes):
+            assert [element_text(elem) for elem in read(source(data))] == [f"{text}{letter}]> x ]]> y"]
 
     def test_entity_node_stays(self, read):
         """An unknown entity in a text is still a node; only its escaped form is text."""
@@ -335,10 +397,11 @@ class TestTruncated:
         with pytest.raises(XMLBreakError):
             read(io.BytesIO(f"<r><i>1 & 2</i><i>{end}".encode()))
 
-    def test_nested_element_named_as_the_root(self, read):
-        """An unescaped "&" was the mistake that made the document look complete."""
+    @pytest.mark.parametrize("text", ["a & b", "a ]]> b"])
+    def test_nested_element_named_as_the_root(self, read, text):
+        """This was the mistake that made the document look complete."""
         with pytest.raises(XMLBreakError):
-            read(io.BytesIO(b"<item><item><i>a & b</i></item>"))
+            read(io.BytesIO(f"<item><item><i>{text}</i></item>".encode()))
 
     @pytest.mark.parametrize("encoding", ["utf-8", "windows-1251", "utf-16"])
     @pytest.mark.parametrize(
@@ -350,6 +413,7 @@ class TestTruncated:
             "<i>x & y</i>\n",
             "<i>&lt;й&amp;&gt;&quot;&#60;<![CDATA[&lt;&#60;]]></i>",
             "<i>&lt;</i>\n",
+            "<i>]]> й ]]>&]]>&gt;<!-- ]]> --><![CDATA[]]></i>",
         ],
     )
     def test_position_of_the_error(self, read, before, encoding):
@@ -361,6 +425,13 @@ class TestTruncated:
         columns = f"(?:{column}|{column - 1})" if encoding == "utf-16" else column
         with pytest.raises(XMLBreakError, match=rf"line {line}, column {columns}\)"):
             read(io.BytesIO(document))
+
+
+@pytest.mark.parametrize("text", ["a < b ]]> c", "a <= ]]> c < d ]]> e", "a <!x ]]> c", "a <> x ]]> c"])
+def test_end_of_a_section_after_an_unescaped_start_of_a_tag(text):
+    """The parser goes on after such a "<" in a whole document. It leaves out the "<" only."""
+    (elem,) = _pull(io.BytesIO(f"<r><i>{text}</i></r>".encode()))
+    assert elem.text == text.replace("<", "")
 
 
 def test_records_are_not_held_back():
