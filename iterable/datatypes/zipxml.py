@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import zipfile
+from collections.abc import Iterator
+from typing import Any
 
 from ..exceptions import FormatParseError
-from ..helpers.xmlsec import safe_iterparse
+from ..helpers.xmlsec import iterparse_for_reader
 from .xml import etree_to_dict
 from .zipped import ZIPSourceWrapper
 
@@ -27,7 +29,7 @@ class ZIPXMLSource(ZIPSourceWrapper):
         super().__init__(filename, mode=mode, options=options)
         self.tagname = tagname
         self.prefix_strip = prefix_strip
-        self.reader = safe_iterparse(self.current_file) if self.current_file is not None else None
+        self.reader = self._element_reader()
 
     @staticmethod
     def id() -> str:
@@ -36,10 +38,13 @@ class ZIPXMLSource(ZIPSourceWrapper):
     def reset(self) -> None:
         """Reset to the first file and recreate the XML reader."""
         super().reset()
-        if self.current_file is not None:
-            self.reader = safe_iterparse(self.current_file)
-        else:
-            self.reader = None
+        self.reader = self._element_reader()
+
+    def _element_reader(self) -> Iterator[Any] | None:
+        """Elements of the current file."""
+        if self.current_file is None:
+            return None
+        return iterparse_for_reader(self, self.current_file, entry=self.filenames[self.filenum])
 
     def is_flat(self) -> bool:
         return False
@@ -84,7 +89,7 @@ class ZIPXMLSource(ZIPSourceWrapper):
     def iterfile(self) -> bool:
         res = super().iterfile()
         if res and self.current_file is not None:
-            self.reader = safe_iterparse(self.current_file)
+            self.reader = self._element_reader()
         return res
 
     def read_single(self) -> dict:
@@ -99,7 +104,7 @@ class ZIPXMLSource(ZIPSourceWrapper):
             )
         row = None
         while not row:
-            event, elem = next(self.reader)
+            elem = next(self.reader)
             shorttag = elem.tag.rsplit("}", 1)[-1]
             if shorttag == self.tagname:
                 if self.prefix_strip:
