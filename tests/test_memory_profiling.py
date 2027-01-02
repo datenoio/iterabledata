@@ -65,6 +65,31 @@ def measure_memory_delta(func, *args, **kwargs) -> tuple[float, any]:
     return (memory_delta, result)
 
 
+def measure_python_memory(func, *args) -> tuple[float, float, any]:
+    """Measure the Python memory that a function allocates, with tracemalloc.
+
+    Use this to compare measurements. RSS belongs to the whole process: the allocator can
+    return the memory of earlier tests to the system during the call, which makes an RSS
+    delta negative. tracemalloc counts only what is allocated during the call.
+
+    The first read of a format can import modules, and their memory counts too. Call
+    ``func`` once on a small file before the first measurement.
+
+    Returns:
+        (retained_mb, peak_mb, result)
+    """
+    gc.collect()
+    tracemalloc.start()
+    try:
+        result = func(*args)
+        _, peak = tracemalloc.get_traced_memory()
+        gc.collect()
+        retained, _ = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    return (retained / 1024 / 1024, peak / 1024 / 1024, result)
+
+
 @pytest.fixture
 def medium_csv_file(tmp_path):
     """Create a medium CSV file (10,000 rows)"""
@@ -119,38 +144,40 @@ def large_jsonl_file(tmp_path):
 class TestStreamingFormatMemory:
     """Test memory usage of streaming formats"""
 
-    def test_csv_streaming_memory_constant(self, large_csv_file):
+    def test_csv_streaming_memory_constant(self, medium_csv_file, large_csv_file):
         """Test that CSV streaming uses constant memory"""
 
-        def read_streaming():
+        def read_streaming(filepath):
             count = 0
-            with open_iterable(large_csv_file) as source:
+            with open_iterable(filepath) as source:
                 for _ in source:
                     count += 1
             return count
 
-        memory_delta, count = measure_memory_delta(read_streaming)
+        read_streaming(medium_csv_file)  # import the modules before the measurement
+        _, peak, count = measure_python_memory(read_streaming, large_csv_file)
 
         # CSV is a streaming format, so memory usage should be relatively constant
-        # Allow up to 50MB for overhead (buffers, Python objects, etc.)
-        assert memory_delta < 50.0, f"CSV streaming used {memory_delta:.2f}MB, expected < 50MB"
+        # Allow up to 10MB for overhead (buffers, Python objects, etc.). All rows take more than 30MB.
+        assert peak < 10.0, f"CSV streaming used {peak:.2f}MB, expected < 10MB"
         assert count == 100000
 
-    def test_jsonl_streaming_memory_constant(self, large_jsonl_file):
+    def test_jsonl_streaming_memory_constant(self, medium_jsonl_file, large_jsonl_file):
         """Test that JSONL streaming uses constant memory"""
 
-        def read_streaming():
+        def read_streaming(filepath):
             count = 0
-            with open_iterable(large_jsonl_file) as source:
+            with open_iterable(filepath) as source:
                 for _ in source:
                     count += 1
             return count
 
-        memory_delta, count = measure_memory_delta(read_streaming)
+        read_streaming(medium_jsonl_file)  # import the modules before the measurement
+        _, peak, count = measure_python_memory(read_streaming, large_jsonl_file)
 
         # JSONL is a streaming format, so memory usage should be relatively constant
-        # Allow up to 50MB for overhead
-        assert memory_delta < 50.0, f"JSONL streaming used {memory_delta:.2f}MB, expected < 50MB"
+        # Allow up to 10MB for overhead. All rows take more than 30MB.
+        assert peak < 10.0, f"JSONL streaming used {peak:.2f}MB, expected < 10MB"
         assert count == 100000
 
     def test_csv_bulk_read_memory(self, medium_csv_file):
@@ -174,7 +201,6 @@ class TestStreamingFormatMemory:
         assert count == 10000
 
 
-@pytest.mark.skipif(not HAS_MEMORY_PROFILER, reason="memory_profiler not installed")
 class TestNonStreamingFormatMemory:
     """Test memory usage of non-streaming formats"""
 
@@ -194,72 +220,58 @@ class TestNonStreamingFormatMemory:
         with large_file.open("w") as f:
             json.dump(large_data, f)
 
-        def read_json(filepath):
+        # Count the records and do not keep them. A list of them grows with the file
+        # for any reader, also for one that uses constant memory.
+        def count_records(filepath):
             with open_iterable(filepath) as source:
-                return list(source)
+                return sum(1 for _ in source)
 
-        # tracemalloc, not RSS: the allocator can return pages to the OS during the
-        # read, which makes the RSS delta of the large file negative.
-        def measure_peak(filepath):
-            tracemalloc.start()
-            try:
-                result = read_json(filepath)
-                return tracemalloc.get_traced_memory()[1] / (1024 * 1024), result
-            finally:
-                tracemalloc.stop()
-
-        small_delta, small_result = measure_peak(small_file)
-        large_delta, large_result = measure_peak(large_file)
+        count_records(small_file)  # import the modules before the measurement
+        _, small_peak, small_count = measure_python_memory(count_records, small_file)
+        _, large_peak, large_count = measure_python_memory(count_records, large_file)
 
         # Large file should use significantly more memory
         # This confirms JSON is non-streaming (loads entire file)
-        assert large_delta > small_delta * 10, (
-            f"Large JSON file should use much more memory. Small: {small_delta:.2f}MB, Large: {large_delta:.2f}MB"
+        assert large_peak > small_peak * 10, (
+            f"Large JSON file should use much more memory. Small: {small_peak:.2f}MB, Large: {large_peak:.2f}MB"
         )
-        assert len(small_result) == 1000
-        assert len(large_result) == 100000
+        assert small_count == 1000
+        assert large_count == 100000
 
 
 @pytest.mark.skipif(not HAS_MEMORY_PROFILER, reason="memory_profiler not installed")
 class TestMemoryComparison:
     """Compare memory usage between different operations"""
 
-    def test_streaming_vs_bulk_read_memory(self, large_csv_file):
+    def test_streaming_vs_bulk_read_memory(self, medium_csv_file, large_csv_file):
         """Compare memory usage of streaming vs bulk read"""
 
-        def streaming_read():
+        def streaming_read(filepath):
             count = 0
-            with open_iterable(large_csv_file) as source:
+            with open_iterable(filepath) as source:
                 for _ in source:
                     count += 1
             return count
 
-        def bulk_read():
-            with open_iterable(large_csv_file) as source:
+        def bulk_read(filepath):
+            with open_iterable(filepath) as source:
                 rows = []
                 while True:
                     chunk = source.read_bulk(num=10000)
                     if not chunk:
                         break
                     rows.extend(chunk)
-                # Keep the rows alive so RSS reflects retained bulk data.
-                # Returning only len(rows) lets refcounting free the list before
-                # measurement, so the comparison becomes allocator noise.
                 return rows
 
-        streaming_delta, streaming_count = measure_memory_delta(streaming_read)
-        bulk_delta, bulk_rows = measure_memory_delta(bulk_read)
+        streaming_read(medium_csv_file)  # import the modules before the measurement
+        _, streaming_peak, streaming_count = measure_python_memory(streaming_read, large_csv_file)
+        _, bulk_peak, bulk_rows = measure_python_memory(bulk_read, large_csv_file)
 
         assert streaming_count == len(bulk_rows) == 100000
-        # Windows working-set samples can lag or reuse heap arenas across sequential
-        # measurements. Skip the RSS comparison when bulk retention is not visible.
-        if bulk_delta < 5.0:
-            pytest.skip(
-                "Memory comparison unreliable on this platform "
-                f"(streaming={streaming_delta:.2f}MB, bulk={bulk_delta:.2f}MB)"
-            )
-        assert streaming_delta < bulk_delta, (
-            f"Streaming should use less memory. Streaming: {streaming_delta:.2f}MB, Bulk: {bulk_delta:.2f}MB"
+        # The bulk read keeps all rows. A streaming read that also loads them has almost
+        # the same peak, so require a clear difference.
+        assert streaming_peak * 5 < bulk_peak, (
+            f"Streaming should use less memory. Streaming: {streaming_peak:.2f}MB, Bulk: {bulk_peak:.2f}MB"
         )
 
     def test_write_memory_usage(self, tmp_path, medium_csv_file):
@@ -291,51 +303,41 @@ class TestMemoryComparison:
         assert bulk_delta < 100.0
 
 
-@pytest.mark.skipif(not HAS_MEMORY_PROFILER, reason="memory_profiler not installed")
 class TestMemoryLeaks:
     """Test for memory leaks in common operations"""
 
     def test_repeated_reads_no_leak(self, medium_csv_file):
         """Test that repeated reads don't cause memory leaks"""
-        initial_memory = get_memory_usage_mb()
 
-        # Perform multiple reads
-        for _ in range(10):
-
-            def read_all():
+        def read_repeatedly(times):
+            for _ in range(times):
                 with open_iterable(medium_csv_file) as source:
-                    return list(source)
+                    assert len(list(source)) == 10000
 
-            _, _ = measure_memory_delta(read_all)
-            gc.collect()
+        read_repeatedly(1)  # import the modules before the measurement
+        retained, _, _ = measure_python_memory(read_repeatedly, 10)
 
-        final_memory = get_memory_usage_mb()
-        memory_growth = final_memory - initial_memory
-
-        # Memory growth should be minimal (< 20MB) after multiple reads
-        assert memory_growth < 20.0, f"Memory leak detected: {memory_growth:.2f}MB growth after 10 reads"
+        # The rows of one read take about 3MB
+        assert retained < 1.0, f"Memory leak detected: {retained:.2f}MB retained after 10 reads"
 
     def test_context_manager_cleanup(self, medium_csv_file):
         """Test that context managers properly clean up memory"""
-        initial_memory = get_memory_usage_mb()
 
-        # Open and close many times
-        for _ in range(20):
-            with open_iterable(medium_csv_file) as source:
-                # Read a few records
-                for i, _ in enumerate(source):
-                    if i >= 10:
-                        break
+        def open_repeatedly(times):
+            for _ in range(times):
+                with open_iterable(medium_csv_file) as source:
+                    # Read a few records
+                    for i, _ in enumerate(source):
+                        if i >= 10:
+                            break
 
-        gc.collect()
-        final_memory = get_memory_usage_mb()
-        memory_growth = final_memory - initial_memory
+        open_repeatedly(1)  # import the modules before the measurement
+        retained, _, _ = measure_python_memory(open_repeatedly, 20)
 
-        # Memory growth should be minimal
-        assert memory_growth < 20.0, f"Context manager cleanup issue: {memory_growth:.2f}MB growth"
+        # 20 sources that are not released take about 0.5MB
+        assert retained < 0.1, f"Context manager cleanup issue: {retained:.2f}MB retained"
 
 
-@pytest.mark.skipif(not HAS_MEMORY_PROFILER, reason="memory_profiler not installed")
 class TestMemoryWithCompression:
     """Test memory usage with compressed files"""
 
@@ -346,7 +348,7 @@ class TestMemoryWithCompression:
         # Create gzipped CSV
         gz_file = tmp_path / "test.csv.gz"
         csv_content = "name,age\n"
-        csv_content += "\n".join([f"Person{i},{20 + i}" for i in range(10000)])
+        csv_content += "\n".join([f"Person{i},{20 + i}" for i in range(100000)])
 
         with gzip.open(gz_file, "wt") as f:
             f.write(csv_content)
@@ -358,8 +360,9 @@ class TestMemoryWithCompression:
                     count += 1
             return count
 
-        memory_delta, count = measure_memory_delta(read_gzipped)
+        read_gzipped()  # import the modules before the measurement
+        _, peak, count = measure_python_memory(read_gzipped)
 
-        # Gzipped CSV should still stream efficiently
-        assert memory_delta < 50.0, f"Gzipped CSV used {memory_delta:.2f}MB, expected < 50MB"
-        assert count == 10000
+        # Gzipped CSV should still stream efficiently. All rows take more than 25MB.
+        assert peak < 10.0, f"Gzipped CSV used {peak:.2f}MB, expected < 10MB"
+        assert count == 100000
